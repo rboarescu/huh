@@ -586,8 +586,8 @@ pub(crate) fn parse_status(text: &str) -> (Option<i32>, String) {
 pub fn last() -> Result<Last> {
     let not_recorded = || {
         anyhow!(
-            "this terminal is not being recorded. Pipe the output instead (`some-command 2>&1 | huh why`), \
-             or see \"When a command fails\" in the README to set recording up"
+            "this terminal is not being recorded. Run `huh setup` to enable terminal recording, \
+             or pipe output in (`some-command 2>&1 | huh why`)"
         )
     };
     let log = env_nonempty("HUH_SESSION_LOG").ok_or_else(not_recorded)?;

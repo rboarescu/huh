@@ -60,7 +60,6 @@ use style::{Role, paint};
 
 #[derive(Parser)]
 #[command(name = "huh", version, about = "Say what you want to do; get a terminal command back. Nothing is ever run.")]
-#[command(args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
     action: Option<Action>,
@@ -134,6 +133,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Score the test requests in a cases file against the local matcher
+    #[command(hide = true)]
     Eval {
         #[arg(long, default_value = "evals/cases.toml")]
         cases: PathBuf,
@@ -225,6 +225,7 @@ enum Action {
         hooks: bool,
     },
     /// Score the error doctor on recorded failures
+    #[command(hide = true)]
     EvalErrors {
         #[arg(long, default_value = "evals/errors.toml")]
         cases: PathBuf,
@@ -801,11 +802,46 @@ fn first_run_welcome(first_line_only: bool) {
     }
 }
 
+/// Rejects flags or positional request words that only apply to plain-language
+/// queries or the companion pane when a subcommand was also given.
+fn validate_cli(cli: &Cli) -> Result<()> {
+    if cli.action.is_none() {
+        return Ok(());
+    }
+    if !cli.request.is_empty() {
+        bail!("cannot combine a plain-language request with a subcommand");
+    }
+    let bad_flag = [
+        (cli.no_cwd, "--no-cwd"),
+        (cli.no_ask, "--no-ask"),
+        (cli.brief, "--brief"),
+        (cli.first_line_only, "--first-line-only"),
+        (cli.all_commands, "--all-commands"),
+        (cli.here, "--here"),
+        (cli.mode.is_some(), "--mode"),
+        (cli.noise.is_some(), "--noise"),
+        (cli.quiet, "--quiet"),
+        (cli.tty.is_some(), "--tty"),
+        (cli.auto, "--auto"),
+        (cli.dry_run, "--dry-run"),
+        (cli.dir.is_some(), "--dir"),
+        (cli.hold, "--hold"),
+        (cli.log.is_some(), "--log"),
+    ]
+    .into_iter()
+    .find_map(|(set, flag)| set.then_some(flag));
+    if let Some(flag) = bad_flag {
+        bail!("flag `{flag}` cannot be used with a subcommand");
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     use std::io::IsTerminal;
     #[cfg(unix)]
     exit_quietly_on_closed_pipe();
     let cli = Cli::parse();
+    validate_cli(&cli)?;
     let (active_theme, color_on) = setup_style(&cli)?;
     let first_line_only = cli.first_line_only;
 
@@ -1235,6 +1271,67 @@ mod tests {
         assert!(auto_here.auto && auto_here.here && auto_here.tty.is_none());
         assert!(Cli::try_parse_from(["huh", "--auto", "--tty", "3"]).is_err());
         assert!(Cli::try_parse_from(["huh", "--auto", "list files"]).is_err());
+    }
+
+    #[test]
+    fn global_flags_work_before_and_after_subcommands() {
+        let before = Cli::try_parse_from(["huh", "--color", "never", "why"]).unwrap();
+        let after = Cli::try_parse_from(["huh", "why", "--color", "never"]).unwrap();
+        assert!(matches!(before.action, Some(Action::Why)) && before.request.is_empty());
+        assert!(matches!(after.action, Some(Action::Why)) && after.request.is_empty());
+        assert_eq!(before.color, style::ColorChoice::Never);
+        assert_eq!(after.color, style::ColorChoice::Never);
+        assert!(validate_cli(&before).is_ok());
+
+        let before = Cli::try_parse_from(["huh", "--theme", "nord", "find", "git"]).unwrap();
+        let after = Cli::try_parse_from(["huh", "find", "git", "--theme", "nord"]).unwrap();
+        assert!(matches!(&before.action, Some(Action::Find { words, describe: None }) if words == &["git"]));
+        assert!(matches!(&after.action, Some(Action::Find { words, describe: None }) if words == &["git"]));
+        assert_eq!(before.theme.as_deref(), Some("nord"));
+        assert_eq!(after.theme.as_deref(), Some("nord"));
+        assert!(validate_cli(&before).is_ok());
+
+        let before = Cli::try_parse_from(["huh", "--expert", "explain", "rm -rf foo"]).unwrap();
+        let after = Cli::try_parse_from(["huh", "explain", "rm -rf foo", "--expert"]).unwrap();
+        assert!(matches!(&before.action, Some(Action::Explain { command }) if command == &["rm -rf foo"]));
+        assert!(matches!(&after.action, Some(Action::Explain { command }) if command == &["rm -rf foo"]));
+        assert!(before.expert && after.expert);
+        assert!(validate_cli(&before).is_ok());
+
+        let before = Cli::try_parse_from(["huh", "--normal", "--debug", "--catalog", "/tmp/cat", "check"]).unwrap();
+        let after = Cli::try_parse_from(["huh", "check", "--normal", "--debug", "--catalog", "/tmp/cat"]).unwrap();
+        assert!(matches!(before.action, Some(Action::Check)));
+        assert!(matches!(after.action, Some(Action::Check)));
+        assert!(before.normal && before.debug && before.catalog == Some(PathBuf::from("/tmp/cat")));
+        assert!(after.normal && after.debug && after.catalog == Some(PathBuf::from("/tmp/cat")));
+        assert!(validate_cli(&before).is_ok());
+
+        // Plain-language requests and pane flags continue to work.
+        let plain = Cli::try_parse_from(["huh", "make deploy.sh executable"]).unwrap();
+        assert!(plain.action.is_none() && plain.request == ["make deploy.sh executable"]);
+        let no_ask = Cli::try_parse_from(["huh", "--no-ask", "list files"]).unwrap();
+        assert!(no_ask.action.is_none() && no_ask.no_ask && no_ask.request == ["list files"]);
+        let mid_sub = Cli::try_parse_from(["huh", "show", "why", "disk", "is", "full"]).unwrap();
+        assert!(mid_sub.action.is_none() && mid_sub.request == ["show", "why", "disk", "is", "full"]);
+
+        // Explicit validation catches pane/request flags combined with subcommands.
+        let here_why = Cli::try_parse_from(["huh", "--here", "why"]).unwrap();
+        assert!(validate_cli(&here_why).is_err());
+        let mode_find = Cli::try_parse_from(["huh", "--mode", "lab", "find", "git"]).unwrap();
+        assert!(validate_cli(&mode_find).is_err());
+        let no_ask_check = Cli::try_parse_from(["huh", "--no-ask", "check"]).unwrap();
+        assert!(validate_cli(&no_ask_check).is_err());
+
+        // Hidden eval subcommands remain callable but absent from --help.
+        assert!(matches!(Cli::try_parse_from(["huh", "eval"]).unwrap().action, Some(Action::Eval { .. })));
+        assert!(matches!(
+            Cli::try_parse_from(["huh", "eval-errors"]).unwrap().action,
+            Some(Action::EvalErrors { .. })
+        ));
+        use clap::CommandFactory;
+        let help = Cli::command().render_help().to_string();
+        assert!(!help.contains("eval-errors"), "help should hide eval-errors:\n{help}");
+        assert!(!help.lines().any(|l| l.trim_start().starts_with("eval ")), "help should hide eval:\n{help}");
     }
 
     #[test]

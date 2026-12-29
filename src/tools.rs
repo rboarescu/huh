@@ -97,21 +97,46 @@ fn shorten(text: &str) -> String {
     format!("{}...", cut.trim_end())
 }
 
-/// Describes each program (name and where it was found): catalog entry first, then the curated
-/// table, then the man page. A program with no description of its own that is a link to another
-/// program (`zstdmt` to `zstd`) is described like the target.
+/// Preference order when falling back to a subcommand catalog entry:
+/// non-destructive first, then read-only queries, then overview subcommands
+/// (status/list/ls/show), then name order for determinism.
+fn fallback_rank(command: &Command) -> (bool, bool, bool, &str) {
+    let is_query = command.kind() == crate::catalog::Kind::Query;
+    let lower = command.name.to_lowercase();
+    let is_overview =
+        lower.ends_with(" status") || lower.ends_with(" list") || lower.ends_with(" ls") || lower.ends_with(" show");
+    (command.destructive, !is_query, !is_overview, command.name.as_str())
+}
+
+/// Describes each program (name and where it was found): exact catalog match first
+/// (`command.name == program`), then the curated table, then the man page, and finally
+/// a subcommand catalog entry only if none of those exist. A program with no description
+/// of its own that is a link to another program (`zstdmt` to `zstd`) is described like the target.
 pub fn describe(found: &[(String, PathBuf)], catalog: &[Command], man_dirs: &[PathBuf], with_desc: bool) -> Vec<Tool> {
-    let mut from_catalog: HashMap<&str, &str> = HashMap::new();
+    let mut exact_catalog: HashMap<&str, &str> = HashMap::new();
+    let mut fallback_catalog: HashMap<&str, &Command> = HashMap::new();
     for command in catalog {
         let program = command.program();
-        if !program.is_empty() && !command.description.is_empty() {
-            from_catalog.entry(program).or_insert(command.description.as_str());
+        if program.is_empty() || command.description.is_empty() {
+            continue;
+        }
+        if command.name == program {
+            exact_catalog.entry(program).or_insert(command.description.as_str());
+        } else {
+            fallback_catalog
+                .entry(program)
+                .and_modify(|best| {
+                    if fallback_rank(command) < fallback_rank(best) {
+                        *best = command;
+                    }
+                })
+                .or_insert(command);
         }
     }
     let index = if with_desc { man_index(man_dirs) } else { HashMap::new() };
     let knowledge = Knowledge::get();
     let known = |name: &str| -> Option<String> {
-        if let Some(d) = from_catalog.get(name) {
+        if let Some(d) = exact_catalog.get(name) {
             return Some((*d).to_string());
         }
         if let Some(section) = knowledge.section(&[name.to_string()])
@@ -119,7 +144,10 @@ pub fn describe(found: &[(String, PathBuf)], catalog: &[Command], man_dirs: &[Pa
         {
             return Some(section.desc.clone());
         }
-        index.get(name).and_then(|path| man_description(path, &index))
+        if let Some(d) = index.get(name).and_then(|path| man_description(path, &index)) {
+            return Some(d);
+        }
+        fallback_catalog.get(name).map(|c| c.description.clone())
     };
     found
         .iter()
@@ -287,6 +315,39 @@ mod tests {
         let tools = describe(&found, &[], &[root], true);
         assert!(!tools[0].description.is_empty() && tools[0].description != NO_DESCRIPTION, "{}", tools[0].description);
         assert!(tools[1].description != NO_DESCRIPTION, "{}", tools[1].description);
+    }
+
+    #[test]
+    fn exact_catalog_knowledge_and_man_beat_subcommand_entries() {
+        let catalog = crate::catalog::load_embedded().unwrap();
+        let root = scratch("priority-man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).unwrap();
+        std::fs::write(man1.join("tmux.1"), ".TH TMUX 1\n.SH NAME\ntmux \\- terminal multiplexer\n").unwrap();
+        std::fs::write(man1.join("tailscale.1"), ".TH TAILSCALE 1\n.SH NAME\ntailscale \\- Tailscale VPN client\n")
+            .unwrap();
+
+        let names = |list: &[&str]| list.iter().map(|n| (n.to_string(), root.join(n))).collect::<Vec<_>>();
+        let with_man = describe(&names(&["ssh", "tailscale", "tmux", "git"]), &catalog, std::slice::from_ref(&root), true);
+        assert_eq!(with_man[0].description, "Log in to another computer over the network");
+        assert_eq!(with_man[1].description, "Tailscale VPN client");
+        assert_eq!(with_man[2].description, "terminal multiplexer");
+        assert!(!with_man[3].description.to_lowercase().contains("stage"), "git: {}", with_man[3].description);
+
+        // Even without a man page, tailscale avoids falling back to `tailscale down` ("Disconnect...").
+        let empty = scratch("priority-no-man");
+        let no_man = describe(&names(&["ssh", "tailscale"]), &catalog, &[empty], true);
+        assert_eq!(no_man[0].description, "Log in to another computer over the network");
+        assert!(
+            !no_man[1].description.starts_with("Disconnect"),
+            "tailscale fallback should not be tailscale down: {}",
+            no_man[1].description
+        );
+        assert!(
+            no_man[1].description.contains("Tailscale VPN"),
+            "tailscale fallback: {}",
+            no_man[1].description
+        );
     }
 
     #[test]
