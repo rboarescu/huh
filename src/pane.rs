@@ -892,6 +892,7 @@ pub enum SlashCmd {
     Tips(Option<String>),
     Clear,
     History(Option<String>),
+    Copy(usize),
     Cheat(crate::cheats::Cheat),
 }
 
@@ -944,6 +945,7 @@ fn help_text() -> String {
      \x20 /quiet [on|off]     alias for /noise new|all;  /tips [on|off|next]\n\
      \x20 /clear              clear scrolling output below header (or Ctrl+L)\n\
      \x20 /history [filter]   recent pane queries & shell commands (or Ctrl+R)\n\
+     \x20 /copy [N]           copy suggested command N (default 1; or Ctrl+Y)\n\
      \x20 /find [words]       fuzzy search catalog & tools\n\n"
         .to_string()
 }
@@ -1078,6 +1080,16 @@ fn split_slash(line: &str, name: &str) -> Option<Vec<String>> {
 /// `/speed`, `/quiet`, `/find`, `/help`). Returns `None` for non-slash inputs or unknown paths.
 pub fn parse_slash(line: &str) -> Option<Reply> {
     let line = line.trim();
+    if let Some(args) = split_slash(line, "/copy") {
+        return Some(match args.as_slice() {
+            [] => Reply::Slash(SlashCmd::Copy(1)),
+            [arg] => match arg.parse::<usize>() {
+                Ok(n) if n >= 1 => Reply::Slash(SlashCmd::Copy(n)),
+                _ => Reply::Instant(note("usage: /copy [N] (where N is 1, 2, ...)")),
+            },
+            _ => Reply::Instant(note("usage: /copy [N] (default 1)")),
+        });
+    }
     if let Some(words) = split_slash(line, "/find") {
         return Some(Reply::Find(words));
     }
@@ -1201,39 +1213,54 @@ fn answer_slash(line: &str) -> Option<Reply> {
 }
 
 /// Answers one typed line in Watch mode.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn answer_line(line: &str, ctx: &Input, last: Option<&Finished>) -> Reply {
+    answer_line_with_suggestions(line, ctx, last).0
+}
+
+fn answer_line_with_suggestions(
+    line: &str,
+    ctx: &Input,
+    last: Option<&Finished>,
+) -> (Reply, Option<Vec<String>>) {
     let line = line.trim();
     if line.is_empty() {
-        return match last {
-            Some(done) => Reply::Text(block(ctx.everything, done, None)),
-            None => Reply::Instant(note("nothing has finished in the followed terminal yet")),
-        };
+        return (
+            match last {
+                Some(done) => Reply::Text(block(ctx.everything, done, None)),
+                None => Reply::Instant(note("nothing has finished in the followed terminal yet")),
+            },
+            None,
+        );
     }
     if let Some(slash) = answer_slash(line) {
-        return slash;
+        return (slash, None);
     }
     if let Some(cheat) = crate::cheats::lookup(line) {
-        return Reply::Slash(SlashCmd::Cheat(cheat));
+        return (Reply::Slash(SlashCmd::Cheat(cheat)), None);
     }
     if let Some(words) = line.strip_prefix('?') {
         let words: Vec<String> = words.split_whitespace().map(str::to_string).collect();
         if words.is_empty() {
-            return Reply::Instant(note("type ? and the words to look for, e.g. ?compress"));
+            return (Reply::Instant(note("type ? and the words to look for, e.g. ?compress")), None);
         }
-        return Reply::Instant(tools_text(&words, ctx.tools()));
+        return (Reply::Instant(tools_text(&words, ctx.tools())), None);
     }
     if line == "why" {
-        return match last {
-            Some(done) => Reply::Text(why_text(done)),
-            None => Reply::Instant(note(
-                "nothing has finished in the followed terminal yet, so there is nothing to explain",
-            )),
-        };
+        return (
+            match last {
+                Some(done) => Reply::Text(why_text(done)),
+                None => Reply::Instant(note(
+                    "nothing has finished in the followed terminal yet, so there is nothing to explain",
+                )),
+            },
+            None,
+        );
     }
     let known = |word: &str| ctx.matcher.knows_program(word) || crate::COMMON_PROGRAMS.contains(&word);
     if let Some(command) = crate::guard::command_line_request(line, &known) {
         let explanation = crate::explain::explain_command(ctx.everything, command);
-        return Reply::Text(format!("{}\n", crate::render::render(&explanation)));
+        return (Reply::Text(format!("{}\n", crate::render::render(&explanation))), None);
     }
     let outcome = crate::suggest_in(ctx.mode, &ctx.matcher, line, ctx.files.clone(), &mut |_| None);
     match outcome {
@@ -1241,9 +1268,10 @@ pub fn answer_line(line: &str, ctx: &Input, last: Option<&Finished>) -> Reply {
             if let Some(path) = &ctx.miss_log {
                 crate::record_outcome_miss(path, line, &outcome);
             }
-            Reply::Text(format!("{}\n", crate::render_outcome(&outcome, ctx.everything, false)))
+            let lines: Vec<String> = outcome.suggestions.iter().map(|s| s.line.clone()).collect();
+            (Reply::Text(format!("{}\n", crate::render_outcome(&outcome, ctx.everything, false))), Some(lines))
         }
-        Err(error) => Reply::Instant(note(&format!("huh: {error:#}"))),
+        Err(error) => (Reply::Instant(note(&format!("huh: {error:#}"))), None),
     }
 }
 
@@ -1379,6 +1407,7 @@ struct PaneState {
     pinned: bool,
     last_finished: Option<Finished>,
     recent_shell: Vec<String>,
+    last_suggestions: Vec<String>,
     watch: WatchTarget,
     stdin: StdinReader,
     editor: LineEditor,
@@ -1877,6 +1906,7 @@ impl PaneState {
             self.editor.push_prefill("/");
             match self.read_editor_line(PROMPT) {
                 Ok(EditorEvent::Submit(line)) if !line.trim().is_empty() => line,
+                Ok(EditorEvent::Copy) => return SlashOutcome::Output(self.copy_suggestion(1)),
                 Ok(EditorEvent::Interrupted) => {
                     STOP.store(true, Ordering::Relaxed);
                     return SlashOutcome::Output(String::new());
@@ -2394,6 +2424,7 @@ impl PaneState {
             SlashCmd::History(filter) => {
                 SlashOutcome::Output(format_history(self.editor.history(), &self.recent_shell, filter.as_deref()))
             }
+            SlashCmd::Copy(index) => SlashOutcome::Output(self.copy_suggestion(index)),
             SlashCmd::Cheat(cheat) => self.exec_cheat(cheat),
         }
     }
@@ -2877,10 +2908,32 @@ impl PaneState {
         enabled.then(|| path.clone())
     }
 
+    fn copy_suggestion(&self, index: usize) -> String {
+        if self.last_suggestions.is_empty() {
+            return note("no suggested command yet — ask a question first");
+        }
+        let Some(cmd) = index.checked_sub(1).and_then(|i| self.last_suggestions.get(i)) else {
+            return note(&format!(
+                "only {} suggestion{} available (use /copy 1..={})",
+                self.last_suggestions.len(),
+                if self.last_suggestions.len() == 1 { "" } else { "s" },
+                self.last_suggestions.len(),
+            ));
+        };
+        if crate::clipboard::copy(cmd).any() {
+            format!("{}\n\n", paint(Role::Dim, &format!("Copied: {cmd}")))
+        } else {
+            note("could not copy to clipboard (no OSC 52 tty or clipboard tool found)")
+        }
+    }
+
     fn run_watch_line(&mut self, line: &str) -> Option<(PaneMode, Vec<String>)> {
         let ctx = Input::new(&self.everything, &self.usable, self.safety, self.files.clone(), None)
             .with_miss_log(self.active_miss_log_path());
-        let reply = answer_line(line, &ctx, self.last_finished.as_ref());
+        let (reply, suggestions) = answer_line_with_suggestions(line, &ctx, self.last_finished.as_ref());
+        if let Some(lines) = suggestions {
+            self.last_suggestions = lines;
+        }
         self.run_watch_reply(reply)
     }
 }
@@ -3062,6 +3115,11 @@ impl LabHost for PaneHost<'_> {
                     self.handle_slash(&line)
                 }
             }
+            EditorEvent::Copy => {
+                let msg = self.state.copy_suggestion(1);
+                write_raw(&msg);
+                Ok(SlashEffect::Handled)
+            }
             EditorEvent::Interrupted => {
                 STOP.store(true, Ordering::Relaxed);
                 Ok(SlashEffect::NotSlash)
@@ -3076,14 +3134,20 @@ impl LabHost for PaneHost<'_> {
         }
         if self.state.use_tui() {
             let p = if prompt.is_empty() { String::new() } else { format!("{prompt} ") };
-            return match self.state.read_editor_line(&p)? {
-                EditorEvent::Submit(line) => Ok(Some(line.trim().to_string())),
-                EditorEvent::Interrupted => {
-                    STOP.store(true, Ordering::Relaxed);
-                    Ok(None)
+            loop {
+                match self.state.read_editor_line(&p)? {
+                    EditorEvent::Submit(line) => return Ok(Some(line.trim().to_string())),
+                    EditorEvent::Copy => {
+                        let msg = self.state.copy_suggestion(1);
+                        write_raw(&msg);
+                    }
+                    EditorEvent::Interrupted => {
+                        STOP.store(true, Ordering::Relaxed);
+                        return Ok(None);
+                    }
+                    EditorEvent::Eof => return Ok(None),
                 }
-                EditorEvent::Eof => Ok(None),
-            };
+            }
         }
         if !prompt.is_empty() {
             self.write_instant(&format!("{} ", paint(Role::Dim, prompt)))?;
@@ -3224,6 +3288,11 @@ impl LabHost for PaneHost<'_> {
             }
             return match res {
                 Ok(EditorEvent::Submit(line)) => Some(PracticePoll::UserLine(Some(line.trim().to_string()))),
+                Ok(EditorEvent::Copy) => {
+                    let msg = self.state.copy_suggestion(1);
+                    write_raw(&msg);
+                    None
+                }
                 Ok(EditorEvent::Eof) => Some(PracticePoll::UserLine(None)),
                 Ok(EditorEvent::Interrupted) => {
                     STOP.store(true, Ordering::Relaxed);
@@ -3430,6 +3499,7 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
         pinned: false,
         last_finished: None,
         recent_shell: Vec::new(),
+        last_suggestions: Vec::new(),
         watch: initial_watch,
         stdin: StdinReader::new(typing),
         editor: LineEditor::load_default(),
@@ -3532,6 +3602,9 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
                         pending_lab_args = args;
                         continue;
                     }
+                }
+                Ok(EditorEvent::Copy) => {
+                    write_raw(&state.copy_suggestion(1));
                 }
                 Ok(EditorEvent::Interrupted) => {
                     STOP.store(true, Ordering::Relaxed);
@@ -3670,6 +3743,7 @@ mod tests {
             pinned: false,
             last_finished: None,
             recent_shell: Vec::new(),
+            last_suggestions: Vec::new(),
             watch: WatchTarget::None,
             stdin: StdinReader::new(false),
             editor: LineEditor::new(),
@@ -3963,7 +4037,7 @@ mod tests {
         );
         let Reply::SlashPick { title, defs, .. } = reply("/") else { panic!("expected palette") };
         assert_eq!(title, "Slash commands:");
-        assert_eq!(defs.len(), 15);
+        assert_eq!(defs.len(), 16);
         let Reply::SlashPick { title: amb_title, defs: amb_defs, .. } = reply("/s") else {
             panic!("expected ambiguous")
         };
@@ -3990,6 +4064,7 @@ mod tests {
                 "/tips",
                 "/clear",
                 "/history",
+                "/copy",
                 "/find",
                 "Ctrl+L",
                 "Ctrl+R",
@@ -4000,6 +4075,28 @@ mod tests {
                 assert!(help.contains(word), "{word}: {help}");
             }
         }
+    }
+
+    #[test]
+    fn copy_slash_parses_and_copies_tracked_suggestions() {
+        assert_eq!(parse_slash("/copy"), Some(Reply::Slash(SlashCmd::Copy(1))));
+        assert_eq!(parse_slash("/copy 2"), Some(Reply::Slash(SlashCmd::Copy(2))));
+        assert!(matches!(parse_slash("/copy 0"), Some(Reply::Instant(_))));
+        assert!(matches!(parse_slash("/copy abc"), Some(Reply::Instant(_))));
+        assert!(matches!(parse_slash("/copy 1 2"), Some(Reply::Instant(_))));
+
+        let (dir, _) = recording("copy-slash");
+        let mut st = test_state(&dir, false);
+        assert!(st.copy_suggestion(1).contains("no suggested command yet"));
+        st.run_watch_line("make deploy.sh executable");
+        assert!(!st.last_suggestions.is_empty());
+        let first = st.last_suggestions[0].clone();
+        assert!(st.copy_suggestion(1).contains(&format!("Copied: {first}")));
+        let out_of_range = st.copy_suggestion(99);
+        assert!(out_of_range.contains("only") && out_of_range.contains("available"), "{out_of_range}");
+        // Slash commands do not clear previously tracked suggestions.
+        st.run_watch_line("/help");
+        assert_eq!(st.last_suggestions.first(), Some(&first));
     }
 
     #[test]

@@ -133,6 +133,29 @@ fn split_argv(pane: Option<&str>, cmd: &[String]) -> Vec<String> {
     argv
 }
 
+/// Order of system clipboard helpers: `(program, args)`.
+fn clipboard_candidates(wayland: bool) -> &'static [(&'static str, &'static [&'static str])] {
+    if wayland {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
+    } else {
+        &[("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
+    }
+}
+
+/// The `bind-key` trailing command args for tmux `MouseDragEnd1Pane`:
+/// pipes into the first installed system clipboard helper, or falls back to
+/// tmux's OSC 52 `copy-selection-and-cancel`.
+fn tmux_drag_copy_args(env: &dyn Fn(&str) -> Option<String>, have: &dyn Fn(&str) -> bool) -> Vec<&'static str> {
+    let wayland = env("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let chosen = clipboard_candidates(wayland).iter().find(|(prog, _)| have(prog));
+    match chosen {
+        Some(("wl-copy", _)) => vec!["send-keys", "-X", "copy-pipe-and-cancel", "wl-copy"],
+        Some(("xclip", _)) => vec!["send-keys", "-X", "copy-pipe-and-cancel", "xclip -selection clipboard"],
+        Some(("xsel", _)) => vec!["send-keys", "-X", "copy-pipe-and-cancel", "xsel --clipboard --input"],
+        _ => vec!["send-keys", "-X", "copy-selection-and-cancel"],
+    }
+}
+
 /// tmux, new session on a private server with no user config: the user's shell on the left
 /// (closing it ends the session), the `huh` pane on the right, following the left pane's tty
 /// (or auto-following across recorded terminals when `auto` is set).
@@ -145,6 +168,7 @@ fn session_argv(
     dir: Option<&Path>,
     initial_mode: Option<&str>,
     auto: bool,
+    drag_copy_args: &[&str],
 ) -> Vec<String> {
     let name = format!("huh-{id}");
     let left = format!("{name}:0.0");
@@ -174,6 +198,12 @@ fn session_argv(
     };
     then(&["set-option", "-g", "mouse", "on"]);
     then(&["set-option", "-g", "allow-passthrough", "on"]);
+    then(&["set-option", "-g", "set-clipboard", "on"]);
+    for table in ["copy-mode", "copy-mode-vi"] {
+        let mut bind = vec!["bind-key", "-T", table, "MouseDragEnd1Pane"];
+        bind.extend_from_slice(drag_copy_args);
+        then(&bind);
+    }
     then(&["set-option", "-g", "status-left-length", "100"]);
     then(&["set-option", "-g", "status-left", STATUS]);
     then(&["set-option", "-g", "status-right", ""]);
@@ -229,7 +259,8 @@ pub fn decide_for(
         }
     }
     if have("tmux") {
-        return Plan::Session(session_argv(huh, quiet, noise, id, dir.as_deref(), initial_mode, auto));
+        let drag_copy = tmux_drag_copy_args(env, have);
+        return Plan::Session(session_argv(huh, quiet, noise, id, dir.as_deref(), initial_mode, auto, &drag_copy));
     }
     Plan::Unavailable { tty: tty.to_string() }
 }
@@ -333,6 +364,45 @@ pub fn fzf_argv(query: &str, huh: &Path, color: bool) -> Vec<String> {
         argv.push("--ansi".into());
     }
     argv
+}
+
+/// Pipes `text` into the first working fixed system clipboard binary (`wl-copy` when
+/// `WAYLAND_DISPLAY` is set, else `xclip -selection clipboard`, else `xsel --clipboard --input`).
+/// Returns `true` if a helper exits 0. Never runs user commands.
+#[cfg_attr(test, allow(dead_code))]
+pub fn copy_to_system_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    unsafe extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    const SIGPIPE: i32 = 13;
+    const SIG_DFL: usize = 0;
+    const SIG_IGN: usize = 1;
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    for &(program, args) in clipboard_candidates(wayland) {
+        let Ok(mut child) = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            // SAFETY: only changes the disposition of SIGPIPE, which is restored below.
+            unsafe { signal(SIGPIPE, SIG_IGN) };
+            let _ = stdin.write_all(text.as_bytes());
+            drop(stdin);
+            // SAFETY: as above.
+            unsafe { signal(SIGPIPE, SIG_DFL) };
+        }
+        if child.wait().is_ok_and(|s| s.success()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Runs `fzf` (see `fzf_argv`) with `input` on its standard input and returns the line picked,
@@ -615,12 +685,74 @@ mod tests {
         assert!(text.contains("tmux kill-session -t huh-7"), "closing the shell ends the session");
         assert!(text.contains("mouse on") && text.contains("Ctrl+B then arrow to switch, exit to close"));
         assert!(text.contains("allow-passthrough on"), "{text}");
+        assert!(text.contains("set-clipboard on"), "{text}");
+        assert!(text.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel"), "{text}");
+        assert!(
+            text.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-selection-and-cancel"),
+            "{text}"
+        );
         assert!(text.contains("split-window -h -d -l 35% -t huh-7:0.0"), "right pane, focus stays left");
         let right = argv.last().unwrap();
         assert!(right.contains("tmux display -p -t huh-7:0.0") && right.contains("pane_tty"), "{right}");
         assert!(right.starts_with("HUH_PANE=1 exec /opt/huh/bin/huh --here --tty "), "{right}");
         assert!(!right.contains("#{"), "the format is not written out whole");
         assert!(!text.contains("tmux.conf"));
+    }
+
+    #[test]
+    fn tmux_drag_to_copy_prefers_wl_copy_then_xclip_then_xsel_then_osc52() {
+        let with_wayland: HashMap<&str, &str> = [("WAYLAND_DISPLAY", "wayland-0")].into();
+        let wl_env = |k: &str| with_wayland.get(k).map(|v| v.to_string());
+        let no_env = |_: &str| None;
+
+        // Wayland + wl-copy wins.
+        let Plan::Session(argv) =
+            decide_for(&wl_env, &|p| matches!(p, "tmux" | "wl-copy" | "xclip"), Some("/dev/pts/1"), Path::new(HUH), false, None, None, false, 1)
+        else {
+            panic!()
+        };
+        let line = argv.join(" ");
+        assert!(line.contains("set-clipboard on"), "{line}");
+        assert!(line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel wl-copy"), "{line}");
+        assert!(
+            line.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel wl-copy"),
+            "{line}"
+        );
+
+        // Without WAYLAND_DISPLAY, wl-copy is skipped in favor of xclip.
+        let Plan::Session(argv) =
+            decide_for(&no_env, &|p| matches!(p, "tmux" | "wl-copy" | "xclip"), Some("/dev/pts/1"), Path::new(HUH), false, None, None, false, 2)
+        else {
+            panic!()
+        };
+        let line = argv.join(" ");
+        assert!(
+            line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xclip -selection clipboard"),
+            "{line}"
+        );
+        assert!(
+            line.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xclip -selection clipboard"),
+            "{line}"
+        );
+
+        // xsel fallback when neither wl-copy nor xclip is available.
+        let Plan::Session(argv) =
+            decide_for(&no_env, &|p| matches!(p, "tmux" | "xsel"), Some("/dev/pts/1"), Path::new(HUH), false, None, None, false, 3)
+        else {
+            panic!()
+        };
+        let line = argv.join(" ");
+        assert!(
+            line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xsel --clipboard --input"),
+            "{line}"
+        );
+        assert!(
+            line.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xsel --clipboard --input"),
+            "{line}"
+        );
+
+        // Final fallback: tmux OSC 52 copy-selection-and-cancel.
+        assert_eq!(tmux_drag_copy_args(&no_env, &|_| false), vec!["send-keys", "-X", "copy-selection-and-cancel"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Slash command definitions, live fuzzy completions, and submit-time fuzzy resolution.
 //!
-//! Covers all 15 pane slash commands (`/mode`, `/watch`, `/lab`, `/attach`, `/safety`,
-//! `/theme`, `/pet`, `/speed`, `/noise`, `/quiet`, `/tips`, `/find`, `/help`, `/clear`,
+//! Covers all 16 pane slash commands (`/mode`, `/watch`, `/lab`, `/attach`, `/safety`,
+//! `/theme`, `/pet`, `/speed`, `/noise`, `/quiet`, `/tips`, `/copy`, `/find`, `/help`, `/clear`,
 //! `/history`) while guarding Unix paths (`/etc/hosts`, `/usr/bin/env`) and non-matching word
 //! extensions (`/finder`, `/modeled`).
 
@@ -17,7 +17,7 @@ pub struct SlashDef {
     pub usage: &'static str,
 }
 
-/// All 15 companion-pane slash commands in display order.
+/// All 16 companion-pane slash commands in display order.
 pub const COMMANDS: &[SlashDef] = &[
     SlashDef { name: "/mode", summary: "Switch Watch / Lab mode", usage: "/mode [watch|lab]" },
     SlashDef { name: "/watch", summary: "Switch to Watch mode", usage: "/watch" },
@@ -38,6 +38,7 @@ pub const COMMANDS: &[SlashDef] = &[
     SlashDef { name: "/noise", summary: "Set watch noise level", usage: "/noise [all|new|errors]" },
     SlashDef { name: "/quiet", summary: "Toggle repeating command explanations", usage: "/quiet [on|off]" },
     SlashDef { name: "/tips", summary: "Toggle or cycle header tips", usage: "/tips [on|off|next]" },
+    SlashDef { name: "/copy", summary: "Copy suggested command N (default 1)", usage: "/copy [N]" },
     SlashDef { name: "/find", summary: "Fuzzy search catalog & tools", usage: "/find [words]" },
     SlashDef { name: "/help", summary: "Show pane commands", usage: "/help" },
     SlashDef { name: "/clear", summary: "Clear pane content below header", usage: "/clear" },
@@ -613,7 +614,7 @@ pub fn resolve_submit(line: &str) -> FuzzyResolution {
     }
 
     match def.name {
-        "/find" | "/lab" | "/watch" | "/help" | "/clear" | "/history" => {
+        "/copy" | "/find" | "/lab" | "/watch" | "/help" | "/clear" | "/history" => {
             finish_resolution(cmd_exact, format!("{} {}", def.name, args.join(" ")))
         }
         "/pet" => resolve_pet_submit(def, cmd_exact, &args),
@@ -697,13 +698,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_table_lists_all_thirteen_in_order() {
+    fn command_table_lists_all_fourteen_in_order() {
         let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
         assert_eq!(
             names,
             [
                 "/mode", "/watch", "/lab", "/attach", "/safety", "/theme", "/pet", "/speed", "/noise", "/quiet",
-                "/tips", "/find", "/help", "/clear", "/history",
+                "/tips", "/copy", "/find", "/help", "/clear", "/history",
             ]
         );
         for def in COMMANDS {
@@ -740,7 +741,7 @@ mod tests {
     #[test]
     fn stage1_completions_cover_palette_prefixes_and_fuzzy_commands() {
         let all = completions("/", &[]);
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         assert_eq!(all[0].display, "/mode");
         assert_eq!(all[0].insert, "/mode ");
         assert!(all[0].auto_submit);
@@ -894,6 +895,12 @@ mod tests {
         assert_eq!(resolve_submit("/mode"), FuzzyResolution::Exact("/mode".into()));
         assert_eq!(resolve_submit("/THEME  Nord "), FuzzyResolution::Exact("/theme nord".into()));
         assert_eq!(resolve_submit("/find  tar   gz"), FuzzyResolution::Exact("/find tar gz".into()));
+        assert_eq!(resolve_submit("/copy"), FuzzyResolution::Exact("/copy".into()));
+        assert_eq!(resolve_submit("/copy 2"), FuzzyResolution::Exact("/copy 2".into()));
+        assert_eq!(
+            resolve_submit("/co"),
+            FuzzyResolution::Unique { resolved: "/copy".into(), note: "→ /copy".into() }
+        );
         assert_eq!(resolve_submit("/pet name  Éclair "), FuzzyResolution::Exact("/pet name Éclair".into()));
         assert_eq!(resolve_submit("/lab  practice  2"), FuzzyResolution::Exact("/lab practice 2".into()));
         assert_eq!(resolve_submit("/speed 500ms"), FuzzyResolution::Exact("/speed 500ms".into()));

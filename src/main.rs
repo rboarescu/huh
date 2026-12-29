@@ -3,6 +3,7 @@ mod breakdown;
 mod candidates;
 mod catalog;
 mod cheats;
+mod clipboard;
 mod date;
 mod decode;
 mod doctor;
@@ -83,6 +84,9 @@ struct Cli {
     /// Print only the first suggested command line (or exit 1 with no output)
     #[arg(long, hide = true)]
     first_line_only: bool,
+    /// Copy the first suggested command line to the clipboard
+    #[arg(long)]
+    copy: bool,
     /// Expert mode: fewer beginner safeguards; warnings are still shown (also HUH_MODE=expert or mode = "expert" in ~/.config/huh/config.toml)
     #[arg(long, global = true)]
     expert: bool,
@@ -1136,6 +1140,9 @@ fn main() -> Result<()> {
                     std::process::exit(1);
                 }
                 if let Some(first) = outcome.suggestions.first() {
+                    if cli.copy {
+                        let _ = clipboard::copy(&first.line);
+                    }
                     println!("{}", first.line);
                     return Ok(());
                 }
@@ -1152,6 +1159,17 @@ fn main() -> Result<()> {
                 record_outcome_miss(&path, &request, &outcome);
             }
             print(&outcome, &catalog, cli.brief);
+            if cli.copy
+                && !package_task_without_manager(&outcome, &catalog)
+                && let Some(first) = outcome.suggestions.first()
+            {
+                let copied = clipboard::copy(&first.line);
+                if copied.any() {
+                    println!("{}", paint(Role::Dim, "(copied to clipboard)"));
+                } else {
+                    println!("{}", paint(Role::Dim, "(could not copy to clipboard)"));
+                }
+            }
         }
     }
     Ok(())
@@ -1271,6 +1289,8 @@ mod tests {
         assert!(auto_here.auto && auto_here.here && auto_here.tty.is_none());
         assert!(Cli::try_parse_from(["huh", "--auto", "--tty", "3"]).is_err());
         assert!(Cli::try_parse_from(["huh", "--auto", "list files"]).is_err());
+        let copy_cli = Cli::try_parse_from(["huh", "--copy", "list files"]).unwrap();
+        assert!(copy_cli.copy && copy_cli.request == ["list files"]);
     }
 
     #[test]

@@ -415,7 +415,32 @@ pub fn step(mode: &Mode, line: &str, items: &[Item], details: &dyn Fn(&Item) -> 
     Step { mode: Mode::Pick(hits), out, done: false }
 }
 
-fn fallback(items: &[Item], words: &str, details: &dyn Fn(&Item) -> String) -> Result<()> {
+/// The clipboard text for a selected finder item: the catalog entry's command template if it
+/// has one, else the item's name.
+fn copy_text_for(name: &str, catalog: &[Command]) -> String {
+    let name = name.trim();
+    catalog
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+        .or_else(|| catalog.iter().find(|c| c.program() == name))
+        .map(|c| c.template.clone())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| name.to_string())
+}
+
+fn picked_item<'a>(mode: &Mode, line: &str, items: &'a [Item]) -> Option<&'a Item> {
+    let Mode::Pick(shown) = mode else { return None };
+    let number = line.trim().parse::<usize>().ok()?;
+    let &index = number.checked_sub(1).and_then(|n| shown.get(n))?;
+    items.get(index)
+}
+
+fn copy_and_note(name: &str, catalog: &[Command]) -> Option<String> {
+    let text = copy_text_for(name, catalog);
+    crate::clipboard::copy(&text).any().then(|| paint(Role::Dim, &format!("Copied: {text}")))
+}
+
+fn fallback(items: &[Item], catalog: &[Command], words: &str, details: &dyn Fn(&Item) -> String) -> Result<()> {
     use std::io::{BufRead, Write};
     let mut mode = Mode::Search;
     if !words.trim().is_empty() {
@@ -432,8 +457,14 @@ fn fallback(items: &[Item], words: &str, details: &dyn Fn(&Item) -> String) -> R
             println!();
             return Ok(());
         }
+        let picked = picked_item(&mode, &line, items);
         let s = step(&mode, &line, items, details);
         print!("{}", s.out);
+        if let Some(item) = picked
+            && let Some(msg) = copy_and_note(&item.name, catalog)
+        {
+            println!("{msg}\n");
+        }
         if s.done {
             return Ok(());
         }
@@ -467,7 +498,11 @@ pub fn run(words: &[String], everything: &[Command]) -> Result<()> {
         let argv = crate::launch::fzf_argv(&query, &huh, crate::style::enabled());
         let input: String = items.iter().map(|i| item_line(i) + "\n").collect();
         if let Some(line) = crate::launch::run_fzf(&argv, &input)? {
-            println!("{}", describe_here(name_of_line(&line), everything));
+            let name = name_of_line(&line);
+            println!("{}", describe_here(name, everything));
+            if let Some(msg) = copy_and_note(name, &usable) {
+                println!("{msg}");
+            }
         }
         return Ok(());
     }
@@ -475,7 +510,7 @@ pub fn run(words: &[String], everything: &[Command]) -> Result<()> {
         "{}",
         paint(Role::Dim, "huh find: fzf is not installed, so this is the plain finder. Nothing here is run.")
     );
-    fallback(&items, &query, &|item| describe_here(&item.name, everything))
+    fallback(&items, &usable, &query, &|item| describe_here(&item.name, everything))
 }
 
 #[cfg(test)]
@@ -704,6 +739,22 @@ mod tests {
         }
         assert!(prompt(&Mode::Search).starts_with("find"));
         assert!(prompt(&Mode::Pick(vec![])).contains("q: quit"));
+    }
+
+    #[test]
+    fn copy_text_prefers_catalog_template_and_picked_item_detects_valid_number() {
+        let catalog = catalog();
+        assert_eq!(copy_text_for("add user to group", &catalog), "sudo usermod -aG {group} {user}");
+        assert_eq!(copy_text_for("usermod", &catalog), "sudo usermod -aG {group} {user}");
+        assert_eq!(copy_text_for("zzz-installed-only", &catalog), "zzz-installed-only");
+
+        let items = pick_items();
+        let pick_mode = Mode::Pick(vec![1, 2]);
+        assert_eq!(picked_item(&Mode::Search, "1", &items), None);
+        assert_eq!(picked_item(&pick_mode, "0", &items), None);
+        assert_eq!(picked_item(&pick_mode, "3", &items), None);
+        assert_eq!(picked_item(&pick_mode, "words", &items), None);
+        assert_eq!(picked_item(&pick_mode, "2\n", &items), Some(&items[2]));
     }
 
     #[test]

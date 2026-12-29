@@ -411,6 +411,7 @@ pub enum Key {
     CtrlR,
     CtrlU,
     CtrlW,
+    CtrlY,
     Char(char),
 }
 
@@ -503,6 +504,7 @@ pub fn parse_key_bytes(buf: &[u8]) -> (Option<Key>, usize) {
         0x12 => (Some(Key::CtrlR), 1),
         0x15 => (Some(Key::CtrlU), 1),
         0x17 => (Some(Key::CtrlW), 1),
+        0x19 => (Some(Key::CtrlY), 1),
         0x1b => {
             if buf.len() == 1 || buf[1] == 0x1b {
                 (Some(Key::Esc), 1)
@@ -1074,6 +1076,7 @@ pub struct Completion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     Submit(String),
+    Copy,
     Eof,
     Interrupted,
 }
@@ -1423,6 +1426,7 @@ fn step_editor(state: &mut EditorState, history: &[String], completions: &[Compl
         Key::Delete => state.delete(),
         Key::CtrlU => state.kill_line(),
         Key::CtrlW => state.kill_word(),
+        Key::CtrlY => return EditorStep::Finish(EditorEvent::Copy),
         Key::Char(c) => state.insert_char(c),
         Key::Up => {
             if state.dropdown_open && !completions.is_empty() {
@@ -1761,7 +1765,13 @@ impl LineEditor {
                         return Ok(EditorEvent::Submit(submitted));
                     }
                     EditorStep::Finish(event) => {
-                        self.prefill = read_buf;
+                        if event == EditorEvent::Copy {
+                            let mut saved = state.text().as_bytes().to_vec();
+                            saved.extend_from_slice(&read_buf);
+                            self.prefill = saved;
+                        } else {
+                            self.prefill = read_buf;
+                        }
                         return Ok(event);
                     }
                 }
@@ -1875,7 +1885,13 @@ impl LineEditor {
                             return Ok(EditorEvent::Submit(submitted));
                         }
                         EditorStep::Finish(event) => {
-                            self.prefill = read_buf;
+                            if event == EditorEvent::Copy {
+                                let mut saved = state.text().as_bytes().to_vec();
+                                saved.extend_from_slice(&read_buf);
+                                self.prefill = saved;
+                            } else {
+                                self.prefill = read_buf;
+                            }
                             let mut out = std::io::stdout().lock();
                             clear_prompt_and_dropdown(&mut out)?;
                             return Ok(event);
@@ -2027,6 +2043,7 @@ mod tests {
         assert_eq!(parse_key_bytes(&[0x17]), (Some(Key::CtrlW), 1));
         assert_eq!(parse_key_bytes(&[0x0c]), (Some(Key::CtrlL), 1));
         assert_eq!(parse_key_bytes(&[0x12]), (Some(Key::CtrlR), 1));
+        assert_eq!(parse_key_bytes(&[0x19]), (Some(Key::CtrlY), 1));
 
         // Esc, CSI, SS3, Alt+key
         assert_eq!(parse_key_bytes(&[0x1b]), (Some(Key::Esc), 1));
@@ -2274,9 +2291,10 @@ mod tests {
         assert_eq!(step_editor(&mut st, &history, &name_comp, Key::Esc), EditorStep::Continue);
         assert_eq!(st.text(), "");
 
-        // CtrlD on empty -> Eof; CtrlC -> Interrupted.
+        // CtrlD on empty -> Eof; CtrlC -> Interrupted; CtrlY -> Copy.
         assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlD), EditorStep::Finish(EditorEvent::Eof));
         assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlC), EditorStep::Finish(EditorEvent::Interrupted));
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlY), EditorStep::Finish(EditorEvent::Copy));
     }
 
     #[test]
