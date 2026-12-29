@@ -899,6 +899,7 @@ fn select_menu_plain<R: BufRead, W: Write>(
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 fn select_menu_tty(
     guard: &RawModeGuard,
     title: &str,
@@ -907,6 +908,7 @@ fn select_menu_tty(
     hint: &str,
     preview: &mut dyn FnMut(usize, u16) -> Vec<String>,
     on_tick: &mut dyn FnMut() -> Option<String>,
+    on_resize: &mut dyn FnMut() -> bool,
 ) -> std::io::Result<SelectOutcome> {
     let mut selected = initial.min(items.len() - 1);
     let mut drawn_lines = 0usize;
@@ -919,6 +921,9 @@ fn select_menu_tty(
         let size = term_size().unwrap_or((24, 80));
         if size != last_size {
             last_size = size;
+            if on_resize() {
+                drawn_lines = 0;
+            }
             dirty = true;
         }
         if dirty {
@@ -972,7 +977,12 @@ fn select_menu_tty(
                         }
                     }
                 }
-                sys::PollState::Timeout => {}
+                sys::PollState::Timeout => {
+                    if on_resize() {
+                        drawn_lines = 0;
+                        dirty = true;
+                    }
+                }
             }
         }
 
@@ -1041,6 +1051,20 @@ pub fn select_menu_with_preview(
     preview: &mut dyn FnMut(usize, u16) -> Vec<String>,
     on_tick: &mut dyn FnMut() -> Option<String>,
 ) -> std::io::Result<SelectOutcome> {
+    select_menu_with_preview_and_resize(title, items, initial, hint, preview, on_tick, &mut || false)
+}
+
+/// Like [`select_menu_with_preview`], calling `on_resize` before redrawing the menu so pinned
+/// headers repaint cleanly and `drawn_lines` resets after viewport erases.
+pub fn select_menu_with_preview_and_resize(
+    title: &str,
+    items: &[SelectItem],
+    initial: usize,
+    hint: &str,
+    preview: &mut dyn FnMut(usize, u16) -> Vec<String>,
+    on_tick: &mut dyn FnMut() -> Option<String>,
+    on_resize: &mut dyn FnMut() -> bool,
+) -> std::io::Result<SelectOutcome> {
     if items.is_empty() {
         return Ok(SelectOutcome::Cancelled);
     }
@@ -1048,12 +1072,12 @@ pub fn select_menu_with_preview(
     if is_interactive_tty()
         && let Some(guard) = RawModeGuard::new()
     {
-        return select_menu_tty(&guard, title, items, initial, hint, preview, on_tick);
+        return select_menu_tty(&guard, title, items, initial, hint, preview, on_tick, on_resize);
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (initial, preview, on_tick);
+    let _ = (initial, preview, on_tick, on_resize);
     #[cfg(target_os = "linux")]
-    let _ = preview;
+    let _ = (preview, on_resize);
     let mut stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();
     select_menu_plain(title, items, hint, &mut stdin, &mut stdout)
@@ -1696,12 +1720,28 @@ impl LineEditor {
 
     /// Same as [`LineEditor::read_line_with_cancel`], calling `on_clear` when `Ctrl+L` is pressed
     /// so pinned headers remain intact while only scrolling content below is cleared.
+    #[allow(dead_code)]
     pub fn read_line_with_cancel_and_clear(
         &mut self,
         prompt: &str,
         complete: &dyn Fn(&str) -> Vec<Completion>,
         on_tick: &mut dyn FnMut() -> Option<String>,
         on_clear: &mut dyn FnMut() -> String,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<EditorEvent> {
+        self.read_line_with_hooks(prompt, complete, on_tick, on_clear, &mut || false, cancel)
+    }
+
+    /// Full interactive editor loop with `on_tick`, `on_clear`, and `on_resize` hooks.
+    /// `on_resize` runs before redrawing the prompt so pinned headers always repaint cleanly first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_line_with_hooks(
+        &mut self,
+        prompt: &str,
+        complete: &dyn Fn(&str) -> Vec<Completion>,
+        on_tick: &mut dyn FnMut() -> Option<String>,
+        on_clear: &mut dyn FnMut() -> String,
+        on_resize: &mut dyn FnMut() -> bool,
         cancel: &AtomicBool,
     ) -> std::io::Result<EditorEvent> {
         if cancel.load(Ordering::Relaxed) {
@@ -1711,16 +1751,17 @@ impl LineEditor {
         if is_interactive_tty()
             && let Some(guard) = RawModeGuard::new()
         {
-            return self.read_line_tty(&guard, prompt, complete, on_tick, on_clear, cancel);
+            return self.read_line_tty(&guard, prompt, complete, on_tick, on_clear, on_resize, cancel);
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (complete, on_tick, on_clear);
+        let _ = (complete, on_tick, on_clear, on_resize);
         let mut stdin = std::io::stdin().lock();
         let mut stdout = std::io::stdout().lock();
         read_line_plain(self, prompt, &mut stdin, &mut stdout)
     }
 
     #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
     fn read_line_tty(
         &mut self,
         guard: &RawModeGuard,
@@ -1728,6 +1769,7 @@ impl LineEditor {
         complete: &dyn Fn(&str) -> Vec<Completion>,
         on_tick: &mut dyn FnMut() -> Option<String>,
         on_clear: &mut dyn FnMut() -> String,
+        on_resize: &mut dyn FnMut() -> bool,
         cancel: &AtomicBool,
     ) -> std::io::Result<EditorEvent> {
         let mut state = EditorState::new();
@@ -1796,6 +1838,7 @@ impl LineEditor {
             let size = term_size().unwrap_or((24, 80));
             if size != last_size {
                 last_size = size;
+                on_resize();
                 dirty = true;
             }
             if dirty {
@@ -1846,7 +1889,11 @@ impl LineEditor {
                             }
                         }
                     }
-                    sys::PollState::Timeout => {}
+                    sys::PollState::Timeout => {
+                        if on_resize() {
+                            dirty = true;
+                        }
+                    }
                 }
             }
 

@@ -46,6 +46,7 @@ const MAX_ROWS: usize = 5;
 const MAX_TOOL_LINES: usize = 20;
 const PROMPT: &str = "huh> ";
 const MAX_RECENT_SHELL: usize = 50;
+const MAX_RECENT_OUTPUT_BYTES: usize = 16 * 1024;
 const HISTORY_SHOW_LIMIT: usize = 20;
 const ALT_SCREEN: [&str; 3] = ["\x1b[?1049h", "\x1b[?1047h", "\x1b[?47h"];
 
@@ -1407,6 +1408,7 @@ struct PaneState {
     pinned: bool,
     last_finished: Option<Finished>,
     recent_shell: Vec<String>,
+    recent_output: String,
     last_suggestions: Vec<String>,
     watch: WatchTarget,
     stdin: StdinReader,
@@ -1663,13 +1665,63 @@ impl PaneState {
         (notice, finished)
     }
 
-    fn clear_sequence(&self) -> String {
+    fn clear_sequence(&mut self) -> String {
+        self.recent_output.clear();
         if self.pinned
             && let Some(seq) = pin::clear_below()
         {
             return seq;
         }
         pin::clear_screen_sequence().to_string()
+    }
+
+    fn record_output(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.recent_output.push_str(text);
+        if self.recent_output.len() > MAX_RECENT_OUTPUT_BYTES {
+            let excess = self.recent_output.len() - MAX_RECENT_OUTPUT_BYTES;
+            let cut = self.recent_output[excess..].find('\n').map(|pos| excess + pos + 1).unwrap_or_else(|| {
+                let mut i = excess;
+                while i < self.recent_output.len() && !self.recent_output.is_char_boundary(i) {
+                    i += 1;
+                }
+                i
+            });
+            self.recent_output.drain(..cut);
+        }
+    }
+
+    fn write_body(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.record_output(text);
+        write_raw(text);
+    }
+
+    fn handle_resize(&mut self) -> bool {
+        if !self.pinned {
+            return false;
+        }
+        let Some(redraw) = pin::on_resize() else {
+            return false;
+        };
+        write_raw(&redraw);
+        if let Some((rows, cols, hdr)) = pin::viewport_geometry() {
+            let avail = usize::from(rows).saturating_sub(hdr).saturating_sub(2);
+            if avail > 0 && !self.recent_output.is_empty() {
+                let tail = tail_fitting_rows(&self.recent_output, avail, usize::from(cols));
+                if !tail.is_empty() {
+                    write_raw(&tail);
+                    if !tail.ends_with('\n') {
+                        write_raw("\n");
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn record_shell_command(&mut self, command: &str) {
@@ -1732,6 +1784,7 @@ impl PaneState {
     }
 
     fn write_typewritten(&mut self, text: &str) {
+        self.record_output(text);
         let budget = self.speed.budget_ms();
         if budget == 0 {
             write_raw(text);
@@ -1772,11 +1825,7 @@ impl PaneState {
             if STOP.load(Ordering::Relaxed) {
                 return None;
             }
-            if self.pinned
-                && let Some(redraw) = pin::on_resize()
-            {
-                write_raw(&redraw);
-            }
+            self.handle_resize();
             match self.stdin.wait_tick(TICK_MS) {
                 PollResult::Line => return self.stdin.pop_line(),
                 PollResult::Eof => return None,
@@ -1788,7 +1837,9 @@ impl PaneState {
     fn read_editor_line(&mut self, prompt: &str) -> std::io::Result<EditorEvent> {
         let mut editor = std::mem::take(&mut self.editor);
         let pinned = self.pinned;
-        let mut on_clear = move || {
+        let state_cell = RefCell::new(&mut *self);
+        let mut on_clear = || {
+            state_cell.borrow_mut().recent_output.clear();
             if pinned
                 && let Some(seq) = pin::clear_below()
             {
@@ -1796,7 +1847,8 @@ impl PaneState {
             }
             pin::clear_screen_sequence().to_string()
         };
-        let snap = Rc::new(RefCell::new(self.completion_snapshot()));
+        let mut on_resize = || state_cell.borrow_mut().handle_resize();
+        let snap = Rc::new(RefCell::new(state_cell.borrow().completion_snapshot()));
         let snap_for_comp = Rc::clone(&snap);
         let complete = move |line: &str| {
             let s = snap_for_comp.borrow();
@@ -1809,16 +1861,13 @@ impl PaneState {
             )
         };
         let mut on_tick = || {
-            if self.pinned
-                && let Some(redraw) = pin::on_resize()
-            {
-                write_raw(&redraw);
-            }
-            self.tick_animation();
-            *snap.borrow_mut() = self.completion_snapshot();
+            let mut st = state_cell.borrow_mut();
+            st.handle_resize();
+            st.tick_animation();
+            *snap.borrow_mut() = st.completion_snapshot();
             None
         };
-        let res = editor.read_line_with_cancel_and_clear(prompt, &complete, &mut on_tick, &mut on_clear, &STOP);
+        let res = editor.read_line_with_hooks(prompt, &complete, &mut on_tick, &mut on_clear, &mut on_resize, &STOP);
         self.editor = editor;
         res
     }
@@ -1826,7 +1875,9 @@ impl PaneState {
     fn read_watch_line(&mut self, relocate_ticks: &mut u64) -> std::io::Result<EditorEvent> {
         let mut editor = std::mem::take(&mut self.editor);
         let pinned = self.pinned;
-        let mut on_clear = move || {
+        let state_cell = RefCell::new(&mut *self);
+        let mut on_clear = || {
+            state_cell.borrow_mut().recent_output.clear();
             if pinned
                 && let Some(seq) = pin::clear_below()
             {
@@ -1834,7 +1885,8 @@ impl PaneState {
             }
             pin::clear_screen_sequence().to_string()
         };
-        let snap = Rc::new(RefCell::new(self.completion_snapshot()));
+        let mut on_resize = || state_cell.borrow_mut().handle_resize();
+        let snap = Rc::new(RefCell::new(state_cell.borrow().completion_snapshot()));
         let snap_for_comp = Rc::clone(&snap);
         let complete = move |line: &str| {
             let s = snap_for_comp.borrow();
@@ -1847,17 +1899,17 @@ impl PaneState {
             )
         };
         let mut on_tick = || {
-            if self.pinned
-                && let Some(redraw) = pin::on_resize()
-            {
-                write_raw(&redraw);
+            let mut st = state_cell.borrow_mut();
+            st.handle_resize();
+            st.tick_animation();
+            let async_out = st.poll_watch_activity(relocate_ticks);
+            if let Some(msg) = &async_out {
+                st.record_output(msg);
             }
-            self.tick_animation();
-            let async_out = self.poll_watch_activity(relocate_ticks);
-            *snap.borrow_mut() = self.completion_snapshot();
+            *snap.borrow_mut() = st.completion_snapshot();
             async_out
         };
-        let res = editor.read_line_with_cancel_and_clear(PROMPT, &complete, &mut on_tick, &mut on_clear, &STOP);
+        let res = editor.read_line_with_hooks(PROMPT, &complete, &mut on_tick, &mut on_clear, &mut on_resize, &STOP);
         self.editor = editor;
         res
     }
@@ -1883,16 +1935,15 @@ impl PaneState {
         if STOP.load(Ordering::Relaxed) {
             return Ok(SelectOutcome::Eof);
         }
+        let state_cell = RefCell::new(&mut *self);
+        let mut on_resize = || state_cell.borrow_mut().handle_resize();
         let mut on_tick = || {
-            if self.pinned
-                && let Some(redraw) = pin::on_resize()
-            {
-                write_raw(&redraw);
-            }
-            self.tick_animation();
+            let mut st = state_cell.borrow_mut();
+            st.handle_resize();
+            st.tick_animation();
             None
         };
-        tui::select_menu_with_preview(title, items, initial, hint, preview, &mut on_tick)
+        tui::select_menu_with_preview_and_resize(title, items, initial, hint, preview, &mut on_tick, &mut on_resize)
     }
 
     fn exec_slash_from_menu(&mut self, raw: &str) -> SlashOutcome {
@@ -1959,27 +2010,34 @@ impl PaneState {
                 None
             }
             Reply::Instant(text) => {
-                write_raw(&text);
+                self.write_body(&text);
                 None
             }
             Reply::Find(words) => {
                 self.run_find(&words);
                 None
             }
-            Reply::Slash(cmd) => match self.exec_slash(cmd) {
-                SlashOutcome::Output(text) => {
-                    write_raw(&text);
-                    None
+            Reply::Slash(cmd) => {
+                let is_clear = matches!(cmd, SlashCmd::Clear);
+                match self.exec_slash(cmd) {
+                    SlashOutcome::Output(text) => {
+                        if is_clear {
+                            write_raw(&text);
+                        } else {
+                            self.write_body(&text);
+                        }
+                        None
+                    }
+                    SlashOutcome::SwitchMode(mode, args) => Some((mode, args)),
                 }
-                SlashOutcome::SwitchMode(mode, args) => Some((mode, args)),
-            },
+            }
             Reply::SlashNote { note, inner } => {
-                write_raw(&format!("{}\n", paint(Role::Dim, &note)));
+                self.write_body(&format!("{}\n", paint(Role::Dim, &note)));
                 self.run_watch_reply(*inner)
             }
             Reply::SlashPick { title, raw_line, defs } => match self.exec_slash_pick(&title, &raw_line, &defs) {
                 SlashOutcome::Output(text) => {
-                    write_raw(&text);
+                    self.write_body(&text);
                     None
                 }
                 SlashOutcome::SwitchMode(mode, args) => Some((mode, args)),
@@ -2990,15 +3048,19 @@ impl PaneHost<'_> {
         toast
     }
 
-    fn run_lab_outcome(&mut self, outcome: SlashOutcome) -> SlashEffect {
+    fn run_lab_outcome(&mut self, outcome: SlashOutcome, is_clear: bool) -> SlashEffect {
         match outcome {
             SlashOutcome::Output(text) => {
-                write_raw(&text);
+                if is_clear {
+                    write_raw(&text);
+                } else {
+                    self.state.write_body(&text);
+                }
                 SlashEffect::Handled
             }
             SlashOutcome::SwitchMode(PaneMode::Watch, _) => SlashEffect::SwitchToWatch,
             SlashOutcome::SwitchMode(PaneMode::Lab, args) => {
-                write_raw(&format!("{}\n\n", paint(Role::Dim, already_in_lab_message(&args))));
+                self.state.write_body(&format!("{}\n\n", paint(Role::Dim, already_in_lab_message(&args))));
                 SlashEffect::Handled
             }
         }
@@ -3007,7 +3069,7 @@ impl PaneHost<'_> {
     fn run_lab_reply(&mut self, reply: Reply) -> SlashEffect {
         match reply {
             Reply::Instant(text) | Reply::Text(text) => {
-                write_raw(&text);
+                self.state.write_body(&text);
                 SlashEffect::Handled
             }
             Reply::Find(words) => {
@@ -3015,16 +3077,17 @@ impl PaneHost<'_> {
                 SlashEffect::Handled
             }
             Reply::Slash(cmd) => {
+                let is_clear = matches!(cmd, SlashCmd::Clear);
                 let outcome = self.state.exec_slash(cmd);
-                self.run_lab_outcome(outcome)
+                self.run_lab_outcome(outcome, is_clear)
             }
             Reply::SlashNote { note, inner } => {
-                write_raw(&format!("{}\n", paint(Role::Dim, &note)));
+                self.state.write_body(&format!("{}\n", paint(Role::Dim, &note)));
                 self.run_lab_reply(*inner)
             }
             Reply::SlashPick { title, raw_line, defs } => {
                 let outcome = self.state.exec_slash_pick(&title, &raw_line, &defs);
-                self.run_lab_outcome(outcome)
+                self.run_lab_outcome(outcome, false)
             }
         }
     }
@@ -3037,7 +3100,7 @@ impl LabHost for PaneHost<'_> {
     }
 
     fn write_instant(&mut self, text: &str) -> std::io::Result<()> {
-        write_raw(text);
+        self.state.write_body(text);
         Ok(())
     }
 
@@ -3050,7 +3113,7 @@ impl LabHost for PaneHost<'_> {
         };
         let toast = self.sync_on_pet_event(mood, celebrate, count);
         if !toast.is_empty() {
-            write_raw(&toast);
+            self.state.write_body(&toast);
         }
     }
 
@@ -3190,7 +3253,9 @@ impl LabHost for PaneHost<'_> {
             let mut relocate_ticks = 0u64;
             let mut editor = std::mem::take(&mut self.state.editor);
             let pinned = self.state.pinned;
-            let mut on_clear = move || {
+            let state_cell = RefCell::new(&mut *self.state);
+            let mut on_clear = || {
+                state_cell.borrow_mut().recent_output.clear();
                 if pinned
                     && let Some(seq) = pin::clear_below()
                 {
@@ -3198,7 +3263,8 @@ impl LabHost for PaneHost<'_> {
                 }
                 pin::clear_screen_sequence().to_string()
             };
-            let snap = Rc::new(RefCell::new(self.state.completion_snapshot()));
+            let mut on_resize = || state_cell.borrow_mut().handle_resize();
+            let snap = Rc::new(RefCell::new(state_cell.borrow().completion_snapshot()));
             let snap_for_comp = Rc::clone(&snap);
             let complete = move |line: &str| {
                 let s = snap_for_comp.borrow();
@@ -3215,26 +3281,22 @@ impl LabHost for PaneHost<'_> {
                     cancel.store(true, Ordering::Relaxed);
                     return None;
                 }
-                if self.state.pinned
-                    && let Some(redraw) = pin::on_resize()
-                {
-                    write_raw(&redraw);
-                }
-                let (_, finished) = self.state.poll_watch_step(&mut relocate_ticks);
+                let mut st = state_cell.borrow_mut();
+                st.handle_resize();
+                let (_, finished) = st.poll_watch_step(&mut relocate_ticks);
                 if let Some(done) = finished {
                     *reported_cmds += 1;
                     if *reported_cmds == 1 {
                         self.last_auto_report = None;
                     }
                     let explanation = (!done.command.trim().is_empty())
-                        .then(|| crate::explain::explain_command(&self.state.everything, &done.command));
+                        .then(|| crate::explain::explain_command(&st.everything, &done.command));
                     let has_warning = explanation.as_ref().is_some_and(|e| !e.warnings.is_empty());
                     let now = crate::date::now_epoch();
-                    let (banner, unlocked_sp, pebbles) =
-                        self.state.pet_session.observe_with_rewards(&done, has_warning, now);
+                    let (banner, unlocked_sp, pebbles) = st.pet_session.observe_with_rewards(&done, has_warning, now);
                     if banner.is_some() {
-                        self.state.pet_session.save();
-                        self.state.emit_header_refresh();
+                        st.pet_session.save();
+                        st.emit_header_refresh();
                     }
 
                     let mut nudged = false;
@@ -3244,7 +3306,7 @@ impl LabHost for PaneHost<'_> {
                         nudged = true;
                     }
                     if !pebbles.is_empty() {
-                        nudge_text.push_str(&format_pebble_gifts(&self.state.pet_session.pet.name, &pebbles));
+                        nudge_text.push_str(&format_pebble_gifts(&st.pet_session.pet.name, &pebbles));
                         nudged = true;
                     }
                     if done.exit.is_some_and(|c| c != 0)
@@ -3253,7 +3315,7 @@ impl LabHost for PaneHost<'_> {
                         nudge_text.push_str(&why);
                         nudged = true;
                     }
-                    self.state.record_shell_command(&done.command);
+                    st.record_shell_command(&done.command);
                     let rec = RecordedCommand {
                         command: done.command.clone(),
                         exit: done.exit,
@@ -3266,19 +3328,23 @@ impl LabHost for PaneHost<'_> {
                             self.last_auto_report = Some(key);
                             auto_update = Some(PracticePoll::AutoUpdate { report, recorded: Some(rec), nudged });
                             cancel.store(true, Ordering::Relaxed);
-                            *snap.borrow_mut() = self.state.completion_snapshot();
+                            *snap.borrow_mut() = st.completion_snapshot();
+                            if !nudge_text.is_empty() {
+                                st.record_output(&nudge_text);
+                            }
                             return (!nudge_text.is_empty()).then_some(nudge_text);
                         }
                     } else if nudged {
-                        *snap.borrow_mut() = self.state.completion_snapshot();
+                        *snap.borrow_mut() = st.completion_snapshot();
+                        st.record_output(&nudge_text);
                         return Some(nudge_text);
                     }
                 }
-                self.state.tick_animation();
-                *snap.borrow_mut() = self.state.completion_snapshot();
+                st.tick_animation();
+                *snap.borrow_mut() = st.completion_snapshot();
                 None
             };
-            let res = editor.read_line_with_cancel_and_clear(prompt, &complete, &mut on_tick, &mut on_clear, &cancel);
+            let res = editor.read_line_with_hooks(prompt, &complete, &mut on_tick, &mut on_clear, &mut on_resize, &cancel);
             self.state.editor = editor;
             if let Some(poll) = auto_update.take() {
                 return Some(poll);
@@ -3307,11 +3373,7 @@ impl LabHost for PaneHost<'_> {
             if STOP.load(Ordering::Relaxed) {
                 return Some(PracticePoll::Quit);
             }
-            if self.state.pinned
-                && let Some(redraw) = pin::on_resize()
-            {
-                write_raw(&redraw);
-            }
+            self.state.handle_resize();
 
             let (_, finished) = self.state.poll_watch_step(&mut relocate_ticks);
             if let Some(done) = finished {
@@ -3378,6 +3440,79 @@ impl LabHost for PaneHost<'_> {
             }
         }
     }
+}
+
+/// Visible column width of one terminal line, ignoring ANSI CSI (`ESC[...X`) and OSC
+/// (`ESC]...BEL`/`ST`) escape sequences.
+fn visible_width_no_ansi(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut width = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    i += 2;
+                    while i < bytes.len() {
+                        let b = bytes[i];
+                        i += 1;
+                        if (0x40..=0x7e).contains(&b) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                b']' => {
+                    i += 2;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                _ => {
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap_or('\0');
+        i += ch.len_utf8();
+        if ch != '\r' {
+            width += 1;
+        }
+    }
+    width
+}
+
+/// Returns the longest line-aligned suffix of `text` whose wrapped visual row count fits within
+/// `max_rows` at `cols` columns (preserving ANSI styling).
+fn tail_fitting_rows(text: &str, max_rows: usize, cols: usize) -> String {
+    if text.is_empty() || max_rows == 0 {
+        return String::new();
+    }
+    let width = cols.max(1);
+    let segments: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut used = 0usize;
+    let mut start = segments.len();
+    for (idx, seg) in segments.iter().enumerate().rev() {
+        let line = seg.strip_suffix('\n').unwrap_or(seg);
+        let vis = visible_width_no_ansi(line);
+        let rows = if vis == 0 { 1 } else { vis.div_ceil(width) };
+        if used + rows > max_rows {
+            break;
+        }
+        used += rows;
+        start = idx;
+    }
+    segments[start..].concat()
 }
 
 fn write_raw(text: &str) {
@@ -3499,6 +3634,7 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
         pinned: false,
         last_finished: None,
         recent_shell: Vec::new(),
+        recent_output: String::new(),
         last_suggestions: Vec::new(),
         watch: initial_watch,
         stdin: StdinReader::new(typing),
@@ -3516,7 +3652,7 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
     }
 
     if state.watch.is_none() || (state.watch.is_auto() && initial_auto_count == 0) {
-        write_raw(&no_hook_notice());
+        state.write_body(&no_hook_notice());
     } else if !state.pinned {
         if state.watch.is_auto() {
             println!(
@@ -3564,28 +3700,25 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
 
         if !watch_intro_printed {
             if typing {
-                write_raw(&format!(
+                let intro = format!(
                     "{}\n\n",
                     paint(
                         Role::Dim,
                         "Type a command, ?word, why, / for commands (Tab completes), /mode lab, or /help; nothing is ever run."
                     )
-                ));
+                );
+                state.write_body(&intro);
             } else {
-                write_raw("\n");
+                state.write_body("\n");
             }
             watch_intro_printed = true;
         }
 
         if state.use_tui() {
-            if state.pinned
-                && let Some(redraw) = pin::on_resize()
-            {
-                write_raw(&redraw);
-            }
+            state.handle_resize();
             let (notice, finished) = state.poll_watch_step(&mut relocate_ticks);
             if let Some(msg) = notice {
-                write_raw(&msg);
+                state.write_body(&msg);
             }
             if let Some(done) = finished {
                 let (text, rewards) = state.handle_watched_finished(done);
@@ -3593,7 +3726,7 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
                     state.write_typewritten(&t);
                 }
                 if !rewards.is_empty() {
-                    write_raw(&rewards);
+                    state.write_body(&rewards);
                 }
             }
             match state.read_watch_line(&mut relocate_ticks) {
@@ -3604,7 +3737,8 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
                     }
                 }
                 Ok(EditorEvent::Copy) => {
-                    write_raw(&state.copy_suggestion(1));
+                    let msg = state.copy_suggestion(1);
+                    state.write_body(&msg);
                 }
                 Ok(EditorEvent::Interrupted) => {
                     STOP.store(true, Ordering::Relaxed);
@@ -3615,15 +3749,13 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
             continue;
         }
 
+        if state.handle_resize() {
+            prompt_shown = false;
+        }
+
         if typing && !prompt_shown {
             write_raw(&paint(Role::Dim, PROMPT));
             prompt_shown = true;
-        }
-
-        if state.pinned
-            && let Some(redraw) = pin::on_resize()
-        {
-            write_raw(&redraw);
         }
 
         let (notice, finished) = state.poll_watch_step(&mut relocate_ticks);
@@ -3634,13 +3766,13 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
                 prompt_shown = false;
             }
             if let Some(msg) = notice {
-                write_raw(&msg);
+                state.write_body(&msg);
             }
             if let Some(t) = text {
                 state.write_typewritten(&t);
             }
             if !rewards.is_empty() {
-                write_raw(&rewards);
+                state.write_body(&rewards);
             }
             if typing {
                 write_raw(&paint(Role::Dim, PROMPT));
@@ -3743,6 +3875,7 @@ mod tests {
             pinned: false,
             last_finished: None,
             recent_shell: Vec::new(),
+            recent_output: String::new(),
             last_suggestions: Vec::new(),
             watch: WatchTarget::None,
             stdin: StdinReader::new(false),
@@ -4935,6 +5068,37 @@ mod tests {
         }
         assert_eq!(tty.recent_shell.len(), MAX_RECENT_SHELL);
         assert_eq!(tty.recent_shell.last().map(String::as_str), Some("shell-59"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_fitting_rows_respects_ansi_and_wrapping_and_clear_empties_buffer() {
+        assert_eq!(tail_fitting_rows("", 5, 40), "");
+        assert_eq!(tail_fitting_rows("a\nb\n", 0, 40), "");
+
+        // ANSI CSI/OSC sequences do not count toward visible column width.
+        let styled = "\x1b[32m1234567890\x1b[0m\n\x1b]8;;https://x\x07short\x1b]8;;\x07\n";
+        assert_eq!(visible_width_no_ansi("\x1b[32m1234567890\x1b[0m"), 10);
+        assert_eq!(visible_width_no_ansi("\x1b]8;;https://x\x07short\x1b]8;;\x07"), 5);
+        assert_eq!(tail_fitting_rows(styled, 2, 10), styled);
+        assert_eq!(tail_fitting_rows(styled, 1, 10), "\x1b]8;;https://x\x07short\x1b]8;;\x07\n");
+
+        // Long line wrapping accounts for cols when counting rows.
+        let wrapped = "line1\n0123456789abcdefghij\nlast\n";
+        // At cols=10: "0123456789abcdefghij" takes 2 rows, "last" takes 1 row -> 3 rows total.
+        assert_eq!(tail_fitting_rows(wrapped, 3, 10), "0123456789abcdefghij\nlast\n");
+        assert_eq!(tail_fitting_rows(wrapped, 2, 10), "last\n");
+
+        // /clear clears recent_output; record_output bounds memory on newline boundaries.
+        let (dir, _) = recording("recent-output");
+        let mut st = test_state(&dir, true);
+        let big = "abcdefghij\n".repeat(2000);
+        st.record_output(&big);
+        assert!(st.recent_output.len() <= MAX_RECENT_OUTPUT_BYTES);
+        assert!(st.recent_output.starts_with("abcdefghij\n"));
+        let _ = st.clear_sequence();
+        assert!(st.recent_output.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

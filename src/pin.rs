@@ -219,11 +219,14 @@ pub fn kitty_clear_sequence(in_tmux: bool) -> String {
 }
 
 /// Each line written on its own row from the top, with absolute positions (no newlines, so nothing scrolls).
+/// Auto-wrap (DECAWM) is temporarily disabled so a resize narrowing `cols` mid-draw cannot wrap header
+/// text down into the scroll region.
 fn draw(lines: &[String]) -> String {
-    let mut out = String::new();
+    let mut out = String::from("\x1b[?7l");
     for (n, line) in lines.iter().enumerate() {
         out.push_str(&format!("\x1b[{};1H\x1b[2K{line}", n + 1));
     }
+    out.push_str("\x1b[?7h");
     out
 }
 
@@ -232,15 +235,24 @@ pub fn region_sequence(header: usize, rows: u16) -> String {
     format!("\x1b[{};{}r", header + 1, rows)
 }
 
-/// The first draw: clear the screen, draw the header, set the region and put the cursor on its
-/// bottom row, where the prompt goes.
+/// The first draw: erase the visible screen in place (without pushing into scrollback), draw the
+/// header, set the region and put the cursor on its bottom row, where the prompt goes.
 pub fn first_sequence(lines: &[String], rows: u16) -> String {
-    format!("\x1b[2J{}{}\x1b[{rows};1H", draw(lines), region_sequence(lines.len(), rows))
+    format!("\x1b[H\x1b[J{}{}\x1b[{rows};1H", draw(lines), region_sequence(lines.len(), rows))
 }
 
 /// A redraw from inside the region: the cursor is saved, restored afterwards and so ends up where it was.
 pub fn redraw_sequence(lines: &[String], rows: u16) -> String {
     format!("\x1b7{}{}\x1b8", draw(lines), region_sequence(lines.len(), rows))
+}
+
+/// Full repaint after a terminal zoom/resize: resets DECSTBM, erases the visible viewport in place
+/// (`ESC[H ESC[J`, wiping any header rows pulled back from scrollback without pushing a new frame),
+/// draws the header with auto-wrap off, sets the new scroll region, and parks the cursor at the top
+/// of the scroll region (never inside the header).
+pub fn resize_sequence(lines: &[String], rows: u16) -> String {
+    let top = lines.len().saturating_add(1).min(usize::from(rows.max(1)));
+    format!("\x1b[r\x1b[H\x1b[J{}{}\x1b[{top};1H", draw(lines), region_sequence(lines.len(), rows))
 }
 
 /// An in-place header update from inside the region without re-emitting DECSTBM (so scroll state stays untouched).
@@ -362,7 +374,7 @@ impl State {
         if base_text_changed {
             seq.push_str(&refresh_sequence(&lines));
         } else if tip_changed && let Some(line7) = lines.last() {
-            seq.push_str(&format!("\x1b7\x1b[{new_rows};1H\x1b[2K{line7}\x1b8"));
+            seq.push_str(&format!("\x1b7\x1b[?7l\x1b[{new_rows};1H\x1b[2K{line7}\x1b[?7h\x1b8"));
         }
 
         if want_kitty && let (Some(pet), Some(sheet)) = (&info.pet, &self.sheet) {
@@ -393,11 +405,11 @@ impl State {
             let lines = header_lines_for(size.1 as usize, &self.info);
             self.header_rows = lines.len();
             let mut seq = String::new();
-            if self.kitty_drawn && !wants_kitty(&self.info, size.1) {
+            if self.kitty_drawn {
                 seq.push_str(&kitty_clear_sequence(self.in_tmux));
                 self.kitty_drawn = false;
             }
-            seq.push_str(&redraw_sequence(&lines, size.0));
+            seq.push_str(&resize_sequence(&lines, size.0));
             if wants_kitty(&self.info, size.1) {
                 if self.sheet.is_none() {
                     self.sheet = load_sheet_for(self.info.pet.as_ref());
@@ -408,17 +420,17 @@ impl State {
                 }
             }
             Some(seq)
-        } else if self.active {
+        } else if self.active || self.kitty_drawn {
             self.active = false;
             let mut seq = String::new();
             if self.kitty_drawn {
                 seq.push_str(&kitty_clear_sequence(self.in_tmux));
                 self.kitty_drawn = false;
             }
-            seq.push_str(&unpin_sequence(size.0));
+            seq.push_str("\x1b[r\x1b[H\x1b[J");
             Some(seq)
         } else {
-            None
+            Some("\x1b[H\x1b[J".to_string())
         }
     }
 
@@ -559,16 +571,23 @@ impl Drop for Guard {
     }
 }
 
-/// If the terminal was resized since the last call, the sequence that redraws the header for the
-/// new size (or takes the region off and clears any Kitty sprite when the terminal became too small).
+/// If the terminal was resized (or SIGWINCH fired) since the last call, the sequence that fully
+/// repaints the header and viewport for the new size (or cleanly unpins and clears when too small).
 pub fn on_resize() -> Option<String> {
-    if !RESIZED.swap(false, Ordering::Relaxed) {
-        return None;
-    }
-    let size = size()?;
+    let signalled = RESIZED.swap(false, Ordering::Relaxed);
+    let cur = size()?;
     let mut guard = state();
     let st = guard.as_mut()?;
-    st.apply_resize(size)
+    if signalled || cur != (st.rows, st.cols) { st.apply_resize(cur) } else { None }
+}
+
+/// Current pinned viewport geometry: `(rows, cols, active_header_rows)`.
+/// `active_header_rows` is `0` when pinning is inactive or paused.
+pub fn viewport_geometry() -> Option<(u16, u16, usize)> {
+    let guard = state();
+    let st = guard.as_ref()?;
+    let header_rows = if st.active && !st.paused { st.header_rows } else { 0 };
+    Some((st.rows, st.cols, header_rows))
 }
 
 /// Forces the active Kitty sprite sheet to reload from `~/.config/huh/sprites` on the next refresh.
@@ -579,11 +598,19 @@ pub fn reload_sprite_sheet() {
 }
 
 /// Updates the pinned header in place using `ESC 7 ... ESC 8` (never touching DECSTBM!).
+/// Skips refreshing while a resize is pending or geometry changed so stale coordinates are never drawn.
 /// Emits `delete_kitty` when leaving `Pixel` mode or shrinking below `PET_MIN_COLS`.
 pub fn refresh_pet_frame(info: &HeaderInfo) -> Option<String> {
+    if RESIZED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let cur = size();
     let mut guard = state();
     let st = guard.as_mut()?;
-    let cols = size().map_or(st.cols, |s| s.1);
+    if cur.is_some_and(|s| s != (st.rows, st.cols)) {
+        return None;
+    }
+    let cols = cur.map_or(st.cols, |s| s.1);
     st.apply_refresh(info, theme_colors(style::active_sprite_rgb()), cols)
 }
 
@@ -966,7 +993,7 @@ mod tests {
     fn refresh_updates_in_place_without_decstbm() {
         let lines = vec!["A".to_string(), "B".to_string()];
         let seq = refresh_sequence(&lines);
-        assert_eq!(seq, "\x1b7\x1b[1;1H\x1b[2KA\x1b[2;1H\x1b[2KB\x1b8");
+        assert_eq!(seq, "\x1b7\x1b[?7l\x1b[1;1H\x1b[2KA\x1b[2;1H\x1b[2KB\x1b[?7h\x1b8");
         assert!(seq.starts_with("\x1b7") && seq.ends_with("\x1b8"));
         assert!(!seq.contains("\x1b[2J") && !seq.contains('\n') && !seq.contains('r'));
     }
@@ -978,10 +1005,11 @@ mod tests {
     }
 
     #[test]
-    fn first_draw_clears_draws_sets_the_region_and_parks_the_cursor() {
+    fn first_draw_clears_in_place_draws_sets_the_region_and_parks_the_cursor() {
         let lines = vec!["A".to_string(), "B".to_string()];
         let seq = first_sequence(&lines, 20);
-        assert_eq!(seq, "\x1b[2J\x1b[1;1H\x1b[2KA\x1b[2;1H\x1b[2KB\x1b[3;20r\x1b[20;1H");
+        assert_eq!(seq, "\x1b[H\x1b[J\x1b[?7l\x1b[1;1H\x1b[2KA\x1b[2;1H\x1b[2KB\x1b[?7h\x1b[3;20r\x1b[20;1H");
+        assert!(!seq.contains("\x1b[2J"), "must not push initial screen into scrollback");
         assert!(!seq.contains('\n'), "nothing may scroll");
     }
 
@@ -989,9 +1017,72 @@ mod tests {
     fn redraw_saves_and_restores_the_cursor_and_does_not_clear() {
         let lines = vec!["A".to_string()];
         let seq = redraw_sequence(&lines, 24);
-        assert_eq!(seq, "\x1b7\x1b[1;1H\x1b[2KA\x1b[2;24r\x1b8");
+        assert_eq!(seq, "\x1b7\x1b[?7l\x1b[1;1H\x1b[2KA\x1b[?7h\x1b[2;24r\x1b8");
         assert!(seq.starts_with("\x1b7") && seq.ends_with("\x1b8"));
         assert!(!seq.contains("\x1b[2J") && !seq.contains('\n'));
+    }
+
+    #[test]
+    fn resize_sequence_repaints_viewport_in_place_without_scrollback_or_wrap() {
+        let lines = vec!["A".to_string(), "B".to_string()];
+        let seq = resize_sequence(&lines, 24);
+        assert_eq!(seq, "\x1b[r\x1b[H\x1b[J\x1b[?7l\x1b[1;1H\x1b[2KA\x1b[2;1H\x1b[2KB\x1b[?7h\x1b[3;24r\x1b[3;1H");
+        assert!(!seq.contains("\x1b[2J"), "must not push old frame into scrollback");
+        assert!(!seq.contains("\x1b7") && !seq.contains("\x1b8"), "must not restore stale cursor on resize");
+        assert!(!seq.contains('\n'), "nothing may scroll");
+    }
+
+    #[test]
+    fn zoom_resize_clears_kitty_unpins_and_repins_cleanly() {
+        let banner = Banner {
+            name: crate::pet::DEFAULT_NAME.into(),
+            species: crate::pet::Species::Penguin,
+            mood: crate::pet::Mood::Happy,
+        };
+        let sheet = sprite::load_sheet(crate::pet::Species::Penguin, None);
+        let colors = ThemeColors::default();
+        let pixel_info = HeaderInfo { tip: Some("Use /clear to tidy".into()), ..watch_info(Some(banner), EffectiveMode::Pixel) };
+
+        let mut st = State {
+            info: pixel_info,
+            sheet: Some(sheet),
+            colors,
+            in_tmux: false,
+            kitty_drawn: true,
+            rows: 30,
+            cols: 80,
+            header_rows: 7,
+            active: true,
+            paused: false,
+        };
+
+        // Resize while still fitting clears Kitty first, wipes viewport in place, disables wrap, sets region, re-places Kitty.
+        let zoomed = st.apply_resize((24, 70)).unwrap();
+        let del_pos = zoomed.find("\x1b_Ga=d,d=i,i=1,q=2\x1b\\").unwrap();
+        let clear_pos = zoomed.find("\x1b[r\x1b[H\x1b[J").unwrap();
+        let region_pos = zoomed.find("\x1b[8;24r").unwrap();
+        let place_pos = zoomed.find("\x1b[1;25H\x1b_Ga=T").unwrap();
+        assert!(del_pos < clear_pos && clear_pos < region_pos && region_pos < place_pos, "{zoomed}");
+        assert!(zoomed.contains("\x1b[?7l") && zoomed.contains("\x1b[?7h"), "{zoomed}");
+        assert!(st.active && st.kitty_drawn);
+
+        // Shrink below MIN_ROWS unpins, clears Kitty, and erases viewport in place.
+        let tiny = st.apply_resize((10, 40)).unwrap();
+        assert!(tiny.starts_with("\x1b_Ga=d,d=i,i=1,q=2\x1b\\"), "{tiny}");
+        assert!(tiny.ends_with("\x1b[r\x1b[H\x1b[J"), "{tiny}");
+        assert!(!st.active && !st.kitty_drawn);
+
+        // Resizing while already unpinned still wipes any stale fragments cleanly.
+        let still_tiny = st.apply_resize((9, 36)).unwrap();
+        assert_eq!(still_tiny, "\x1b[H\x1b[J");
+        assert!(!st.active);
+
+        // Growing back above MIN_ROWS cleanly re-pins with fresh DECSTBM and Kitty sprite.
+        let restored = st.apply_resize((30, 80)).unwrap();
+        assert!(restored.contains("\x1b[r\x1b[H\x1b[J"), "{restored}");
+        assert!(restored.contains("\x1b[8;30r\x1b[8;1H"), "{restored}");
+        assert!(restored.contains("\x1b[1;25H\x1b_Ga=T"), "{restored}");
+        assert!(st.active && st.kitty_drawn);
     }
 
     #[test]
@@ -1054,7 +1145,7 @@ mod tests {
 
         let info_b = HeaderInfo { tip: Some("Second tip".into()), ..info_a };
         let seq = st.apply_refresh(&info_b, colors, 80).unwrap();
-        assert_eq!(seq, "\x1b7\x1b[7;1H\x1b[2K  tip: Second tip\x1b8");
+        assert_eq!(seq, "\x1b7\x1b[?7l\x1b[7;1H\x1b[2K  tip: Second tip\x1b[?7h\x1b8");
         assert!(!seq.contains("[1;1H") && !seq.contains(";30r") && !seq.contains("_Ga=T"));
         assert_eq!(st.apply_refresh(&info_b, colors, 80), None);
     }
