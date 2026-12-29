@@ -1,14 +1,29 @@
 name = "diff"
-description = "Compare two files and show the lines that differ"
-template = "diff {first} {second}"
-keywords = ["compare files", "file differences", "what changed between files", "line differences", "side by side diff"]
+description = "Compare two files or two folders and show what differs"
+template = "diff {recursive} {first} {second}"
+keywords = ["compare files", "file differences", "what changed between files", "line differences", "side by side diff", "compare two folders", "compare folders", "diff directories", "compare directories", "folder differences"]
+
+[[slots]]
+id = "recursive"
+kind = "choice"
+question = "Are the two things to compare files or folders?"
+
+[[slots.options]]
+name = "files"
+value = ""
+description = "Compare two single files line by line"
+
+[[slots.options]]
+name = "folders"
+value = "-rq"
+description = "Compare two folders (directories) recursively, listing which files differ or are missing"
 
 [[slots]]
 id = "first"
 kind = "path"
-what = "the first of the two files to compare"
+what = "the first of the two files or folders to compare"
 
 [[slots]]
 id = "second"
 kind = "path"
-what = "the second of the two files to compare"
+what = "the second of the two files or folders to compare"

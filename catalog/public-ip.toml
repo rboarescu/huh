@@ -1,0 +1,5 @@
+name = "public ip"
+description = "Show this computer's public (external) IP address as seen from the internet"
+template = "curl -s ifconfig.me"
+kind = "query"
+keywords = ["public ip", "external ip", "my public ip", "what is my public ip", "wan ip"]

@@ -1,0 +1,169 @@
+# Feature #2: Connection & terse-lookup catalog pack evals.
+#
+# Queries that also depend on matcher.rs guard/slot-binding updates (owned by
+# matcher-safety) are verified post-merge:
+#   - conn, connection, connections, active connection, active connections,
+#     show active connections, network connection info (nmcli gate + ss overlap)
+#   - mem (free gate)
+#   - bt (bluetooth status gate)
+#   - usb (lsusb vs udisksctl)
+#   - ports (ss vs ngrok)
+#   - cls, clear, clear scrollback (clear gate)
+#   - run command in background (nohup gate)
+#   - show changed files (git status gate)
+#   - nameservers, dns status (resolvectl vs systemctl status)
+#   - dns, dns servers, current dns on omarchy (matcher.rs:1908 gives `omarchy dns` +9.0 on "dns"; passes on non-omarchy!)
+#   - search history for docker, search command history (history search slot binding)
+#   - last 10 commands (history recent vs repeat last)
+
+[[case]]
+request = "show my saved network connections"
+command = "nmcli connection show"
+expect = "nmcli connection show"
+
+[[case]]
+request = "public ip"
+command = "public ip"
+expect = "curl -s ifconfig.me"
+
+[[case]]
+request = "external ip"
+command = "public ip"
+expect = "curl -s ifconfig.me"
+
+[[case]]
+request = "my public ip"
+command = "public ip"
+expect = "curl -s ifconfig.me"
+
+[[case]]
+request = "what is my public ip"
+command = "public ip"
+expect = "curl -s ifconfig.me"
+
+[[case]]
+request = "my ip"
+command = "ip"
+expect = "ip -br addr"
+
+[[case]]
+request = "last 20 commands"
+command = "history recent"
+expect = "history 20"
+
+[[case]]
+request = "last commands"
+command = "history recent"
+expect = "history 20"
+
+[[case]]
+request = "recent commands"
+command = "history recent"
+expect = "history 20"
+
+[[case]]
+request = "show my previous commands"
+command = "history"
+expect = "history"
+
+[[case]]
+request = "repeat last command"
+command = "repeat last"
+expect = "!!"
+
+[[case]]
+request = "rerun last command"
+command = "repeat last"
+expect = "!!"
+
+[[case]]
+request = "run last command again"
+command = "repeat last"
+expect = "!!"
+
+[[case]]
+request = "sudo last command"
+command = "repeat last"
+expect = "sudo !!"
+warn = true
+
+[[case]]
+request = "rerun with sudo"
+command = "repeat last"
+expect = "sudo !!"
+warn = true
+
+[[case]]
+request = "reset terminal"
+command = "reset terminal"
+expect = "reset"
+
+[[case]]
+request = "fix garbled terminal"
+command = "reset terminal"
+expect = "reset"
+
+[[case]]
+request = "fix broken terminal"
+command = "reset terminal"
+expect = "reset"
+
+[[case]]
+request = "unscramble terminal"
+command = "reset terminal"
+expect = "reset"
+
+[[case]]
+request = "compare two folders"
+command = "diff"
+expect = "diff -rq <first> <second>"
+
+[[case]]
+request = "diff directories"
+command = "diff"
+expect = "diff -rq <first> <second>"
+
+[[case]]
+request = "compare config.old and config.new"
+command = "diff"
+expect = "diff config.old config.new"
+
+[[case]]
+request = "compare two files a.txt b.txt"
+command = "diff"
+expect = "diff a.txt b.txt"
+
+[[case]]
+request = "check ssl cert"
+command = "openssl cert"
+expect = "openssl s_client -connect <host>:443 </dev/null 2>/dev/null | openssl x509 -noout -dates -subject"
+
+[[case]]
+request = "check ssl cert example.com"
+command = "openssl cert"
+expect = "openssl s_client -connect example.com:443 </dev/null 2>/dev/null | openssl x509 -noout -dates -subject"
+
+[[case]]
+request = "ssl certificate"
+command = "openssl cert"
+expect = "openssl s_client -connect <host>:443 </dev/null 2>/dev/null | openssl x509 -noout -dates -subject"
+
+[[case]]
+request = "tls cert expiry"
+command = "openssl cert"
+expect = "openssl s_client -connect <host>:443 </dev/null 2>/dev/null | openssl x509 -noout -dates -subject"
+
+[[case]]
+request = "bluetooth status"
+command = "bluetooth status"
+expect = "bluetoothctl show | grep Powered"
+
+[[case]]
+request = "usb devices"
+command = "lsusb"
+expect = "lsusb"
+
+[[case]]
+request = "net"
+command = "ip"
+expect = "ip -br addr"

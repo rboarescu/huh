@@ -1,0 +1,12 @@
+name = "history recent"
+description = "Show the most recent commands typed in the shell"
+template = "history {count}"
+kind = "query"
+keywords = ["last 20 commands", "last commands", "recent commands", "show last N commands", "show recent commands"]
+
+[[slots]]
+id = "count"
+kind = "text"
+what = "how many recent commands to show"
+default = "20"
+extract = "count"

@@ -1,0 +1,6 @@
+name = "reset terminal"
+description = "Reset a garbled or broken terminal back to a normal state"
+template = "reset"
+kind = "action"
+keywords = ["reset terminal", "fix garbled terminal", "fix broken terminal", "unscramble terminal"]
+opposites = ["computer", "machine", "system", "laptop", "desktop", "router", "network", "modem", "password", "git", "branch", "commit", "config", "bios", "factory"]

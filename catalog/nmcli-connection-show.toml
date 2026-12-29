@@ -1,4 +1,20 @@
 name = "nmcli connection show"
-description = "List the network connections this computer has saved"
-template = "nmcli connection show"
-keywords = ["saved wifi", "saved networks", "network profiles", "known connections"]
+description = "List network connections, either all saved profiles or only the currently active ones"
+template = "nmcli connection show {scope}"
+kind = "query"
+keywords = ["saved wifi", "saved networks", "network profiles", "known connections", "conn", "connection", "connections", "active connection", "active connections", "network connection info"]
+
+[[slots]]
+id = "scope"
+kind = "choice"
+question = "Should it show all saved connections or only the active ones?"
+
+[[slots.options]]
+name = "all"
+value = ""
+description = "Show all saved connection profiles, whether connected or not"
+
+[[slots.options]]
+name = "only_active"
+value = "--active"
+description = "Show only the currently active, connected connections"

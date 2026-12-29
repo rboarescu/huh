@@ -1,0 +1,10 @@
+name = "history search"
+description = "Search earlier shell commands for a word or pattern"
+template = "history | grep {pattern}"
+kind = "query"
+keywords = ["search history", "find in history", "grep history", "search command history", "search previous commands"]
+
+[[slots]]
+id = "pattern"
+kind = "text"
+what = "the word or command to search for in history"

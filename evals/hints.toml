@@ -121,11 +121,6 @@ command = "none"
 pointer = "openssl"
 
 [[case]]
-request = "check when an ssl certificate expires"
-command = "none"
-pointer = "openssl"
-
-[[case]]
 request = "test throughput to another server"
 command = "none"
 pointer = "iperf3"

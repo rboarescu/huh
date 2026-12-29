@@ -1,0 +1,12 @@
+name = "openssl cert"
+description = "Check a website's SSL/TLS certificate expiry date and subject"
+template = "openssl s_client -connect {host}:443 </dev/null 2>/dev/null | openssl x509 -noout -dates -subject"
+kind = "query"
+keywords = ["check ssl cert", "ssl certificate", "tls cert expiry", "certificate expiry", "ssl expiry", "check tls cert", "when does ssl cert expire"]
+
+[[slots]]
+id = "host"
+kind = "text"
+what = "the hostname to check"
+raw = true
+extract = "domain"

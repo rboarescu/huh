@@ -1,0 +1,23 @@
+name = "repeat last"
+description = "Run the previous shell command again, optionally with admin rights (sudo)"
+template = "{sudo} !!"
+kind = "action"
+keywords = ["repeat last command", "rerun last command", "run last command again", "sudo last command", "rerun with sudo"]
+opposites = ["undo", "revert", "history", "recent", "background", "list", "show", "last commands", "last few commands"]
+
+[[slots]]
+id = "sudo"
+kind = "choice"
+question = "Should the previous command be rerun with sudo (admin rights)?"
+
+[[slots.options]]
+name = "normal"
+value = ""
+description = "Rerun the previous command as your normal user"
+
+[[slots.options]]
+name = "with_sudo"
+value = "sudo"
+description = "Rerun the previous command with sudo (admin rights)"
+warning = "this reruns whatever your last command was with admin (root) rights; make sure it was safe before running it."
+risk = "gives away access"

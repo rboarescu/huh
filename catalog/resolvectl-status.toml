@@ -1,0 +1,6 @@
+name = "resolvectl status"
+description = "Show the current DNS resolver configuration and nameservers for each network interface"
+template = "resolvectl status"
+kind = "query"
+keywords = ["dns", "dns servers", "current dns", "dns status", "nameservers", "which dns", "what dns"]
+opposites = ["respond", "reachable", "online", "alive", "ping", "cloudflare", "google", "1.1.1.1", "8.8.8.8"]
