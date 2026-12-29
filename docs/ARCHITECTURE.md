@@ -84,7 +84,7 @@ For installation and day-to-day usage, see the main [README](../README.md).
 Run the built-in evaluation suites directly from any checkout:
 
 ```bash
-huh check                                            # validate all 316 catalog entries
+huh check                                            # validate all 323 catalog entries
 huh eval                                             # evals/cases.toml (238 cases)
 huh eval --cases evals/heldout.toml                  # evals/heldout.toml (138 cases)
 huh eval --cases evals/safety.toml                   # evals/safety.toml (110 cases)
@@ -95,7 +95,7 @@ huh eval-errors                                      # evals/errors.toml (30 cas
 huh eval-errors --cases evals/errors-real.toml       # evals/errors-real.toml (67 real-world failures)
 ```
 
-All `evals/*.toml` suites run automatically in `cargo test --release --quiet` (**474 passed, 0 failed, 2 ignored** manual dump helpers).
+All `evals/*.toml` suites run automatically in `cargo test --release --quiet` (**493 passed, 0 failed, 2 ignored** manual dump helpers).
 
 ---
 
@@ -103,7 +103,7 @@ All `evals/*.toml` suites run automatically in `cargo test --release --quiet` (*
 
 | File | Role |
 |---|---|
-| [`build.rs`](../build.rs) | Embeds sorted `catalog/*.toml` (316), `lessons/*.toml` (11), and `sprites/*.toml` (9) at compile time |
+| [`build.rs`](../build.rs) | Embeds sorted `catalog/*.toml` (323), `lessons/*.toml` (11), and `sprites/*.toml` (9) at compile time |
 | [`src/main.rs`](../src/main.rs) | CLI (`huh`), request pipeline, `explain`, `why`, `misses`, `setup`, `pet`, `check`, and companion-pane launch |
 | [`src/matcher.rs`](../src/matcher.rs) | `LocalMatcher`: BM25F index, stems/concepts, domain coherence, unmodeled checks, slot ranking |
 | [`src/candidates.rs`](../src/candidates.rs), [`src/extract.rs`](../src/extract.rs), [`src/values.rs`](../src/values.rs) | Token, phrase, path, size, port, device, extension, and typed candidate extraction |
@@ -111,7 +111,7 @@ All `evals/*.toml` suites run automatically in `cargo test --release --quiet` (*
 | [`src/assemble.rs`](../src/assemble.rs), [`src/guard.rs`](../src/guard.rs) | Shortlisting, slot filling, shell quoting, missing-program `NOTE:`, and normal-mode safety abstentions |
 | [`src/hint.rs`](../src/hint.rs), [`src/hints.txt`](../src/hints.txt) | Closest-tool pointer table (`ffmpeg`, `convert`, `pandoc`, `wine`, etc.) when no exact catalog command applies |
 | [`src/platform.rs`](../src/platform.rs), [`data/platforms.toml`](../data/platforms.toml) | OS detection, 10 Linux distro families (plus standalone Nix), package-task templates, and per-family package names |
-| [`src/catalog.rs`](../src/catalog.rs), `catalog/*.toml` | Catalog schema, validation, platform filtering, and 316 curated command definitions |
+| [`src/catalog.rs`](../src/catalog.rs), `catalog/*.toml` | Catalog schema, validation, platform filtering, and 323 curated command definitions |
 | [`src/doctor.rs`](../src/doctor.rs) | Deterministic Error Doctor (`huh why`: exit codes, typo scans, permissions, FUSE 2, Exec format error, crashes) |
 | [`src/outputs.rs`](../src/outputs.rs), [`src/outputs.txt`](../src/outputs.txt) | Tabular & status command output explainer for `cmd \| huh` |
 | [`src/shell.rs`](../src/shell.rs), [`src/explain.rs`](../src/explain.rs), [`src/breakdown.rs`](../src/breakdown.rs), [`src/decode.rs`](../src/decode.rs) | Static bash-subset parser and recursive command breakdown |
