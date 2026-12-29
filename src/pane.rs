@@ -45,6 +45,8 @@ const MAX_ROWS: usize = 5;
 /// Most lines of a `?words` answer.
 const MAX_TOOL_LINES: usize = 20;
 const PROMPT: &str = "huh> ";
+const MAX_RECENT_SHELL: usize = 50;
+const HISTORY_SHOW_LIMIT: usize = 20;
 const ALT_SCREEN: [&str; 3] = ["\x1b[?1049h", "\x1b[?1047h", "\x1b[?47h"];
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -888,6 +890,8 @@ pub enum SlashCmd {
     Noise(Option<String>),
     Quiet(Option<String>),
     Tips(Option<String>),
+    Clear,
+    History(Option<String>),
     Cheat(crate::cheats::Cheat),
 }
 
@@ -938,8 +942,85 @@ fn help_text() -> String {
      \x20 /pet [status|pebbles|name|species|style|customize]  manage Pebble & sprites\n\
      \x20 /speed [off|fast|normal|slow|ms]  typewriter;  /noise [all|new|errors]\n\
      \x20 /quiet [on|off]     alias for /noise new|all;  /tips [on|off|next]\n\
+     \x20 /clear              clear scrolling output below header (or Ctrl+L)\n\
+     \x20 /history [filter]   recent pane queries & shell commands (or Ctrl+R)\n\
      \x20 /find [words]       fuzzy search catalog & tools\n\n"
         .to_string()
+}
+
+fn format_history(pane_history: &[String], shell_history: &[String], filter: Option<&str>) -> String {
+    let raw_filter = filter.map(str::trim).filter(|f| !f.is_empty());
+    let needle = raw_filter.map(str::to_ascii_lowercase);
+
+    let matches_filter = |entry: &str| match &needle {
+        None => true,
+        Some(q) => entry.to_lowercase().contains(q),
+    };
+
+    let pane_matches: Vec<(usize, &str)> = pane_history
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !entry.trim().is_empty() && matches_filter(entry))
+        .map(|(idx, entry)| (idx + 1, entry.as_str()))
+        .collect();
+    let shell_matches: Vec<(usize, &str)> = shell_history
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !entry.trim().is_empty() && matches_filter(entry))
+        .map(|(idx, entry)| (idx + 1, entry.as_str()))
+        .collect();
+
+    if pane_matches.is_empty() && shell_matches.is_empty() {
+        let mut msg = match raw_filter {
+            Some(f) => note(&format!("No history entries matching \"{f}\".")),
+            None => note("No history yet."),
+        };
+        if !tui::history_enabled() {
+            msg.pop();
+            msg.push_str(&format!("{}\n\n", paint(Role::Dim, "(persistent history disabled via HUH_NO_HISTORY=1)")));
+        }
+        return msg;
+    }
+
+    let mut out = String::new();
+    if !pane_matches.is_empty() {
+        let header = match raw_filter {
+            Some(f) => format!("Recent pane queries matching \"{f}\":"),
+            None => "Recent pane queries:".to_string(),
+        };
+        let _ = writeln!(out, "{}", paint(Role::Header, &header));
+        let start = pane_matches.len().saturating_sub(HISTORY_SHOW_LIMIT);
+        for (num, entry) in &pane_matches[start..] {
+            let _ = writeln!(out, "  {:>3}  {entry}", num);
+        }
+        if start > 0 {
+            let _ = writeln!(out, "  {}", paint(Role::Dim, &format!("({start} older hidden — add a filter to narrow)")));
+        }
+    }
+    if !shell_matches.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let header = match raw_filter {
+            Some(f) => format!("Recent watched shell commands matching \"{f}\":"),
+            None => "Recent watched shell commands:".to_string(),
+        };
+        let _ = writeln!(out, "{}", paint(Role::Header, &header));
+        let start = shell_matches.len().saturating_sub(HISTORY_SHOW_LIMIT);
+        for (num, entry) in &shell_matches[start..] {
+            let _ = writeln!(out, "  {:>3}  {entry}", num);
+        }
+        if start > 0 {
+            let _ = writeln!(out, "  {}", paint(Role::Dim, &format!("({start} older hidden — add a filter to narrow)")));
+        }
+    }
+    let hint = if tui::history_enabled() {
+        "Tip: press Ctrl+R to reverse-search prompt history."
+    } else {
+        "Tip: press Ctrl+R to reverse-search (persistent history disabled via HUH_NO_HISTORY=1)."
+    };
+    let _ = writeln!(out, "{}\n", paint(Role::Dim, hint));
+    out
 }
 
 fn note(text: &str) -> String {
@@ -1081,6 +1162,17 @@ pub fn parse_slash(line: &str) -> Option<Reply> {
         } else {
             Reply::Instant(note("usage: /tips [on|off|next]"))
         });
+    }
+    if let Some(args) = split_slash(line, "/clear") {
+        return Some(if args.is_empty() {
+            Reply::Slash(SlashCmd::Clear)
+        } else {
+            Reply::Instant(note("usage: /clear"))
+        });
+    }
+    if let Some(args) = split_slash(line, "/history") {
+        let filter = (!args.is_empty()).then(|| args.join(" "));
+        return Some(Reply::Slash(SlashCmd::History(filter)));
     }
     None
 }
@@ -1286,6 +1378,7 @@ struct PaneState {
     lab_xp: Option<(u64, u32)>,
     pinned: bool,
     last_finished: Option<Finished>,
+    recent_shell: Vec<String>,
     watch: WatchTarget,
     stdin: StdinReader,
     editor: LineEditor,
@@ -1541,6 +1634,30 @@ impl PaneState {
         (notice, finished)
     }
 
+    fn clear_sequence(&self) -> String {
+        if self.pinned
+            && let Some(seq) = pin::clear_below()
+        {
+            return seq;
+        }
+        pin::clear_screen_sequence().to_string()
+    }
+
+    fn record_shell_command(&mut self, command: &str) {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.recent_shell.last().is_some_and(|last| last == trimmed) {
+            return;
+        }
+        if self.recent_shell.len() >= MAX_RECENT_SHELL {
+            let excess = self.recent_shell.len() + 1 - MAX_RECENT_SHELL;
+            self.recent_shell.drain(..excess);
+        }
+        self.recent_shell.push(trimmed.to_string());
+    }
+
     fn handle_watched_finished(&mut self, done: Finished) -> (Option<String>, String) {
         let prev_seen_len = self.explained.as_ref().map_or(0, HashSet::len);
         let (text, has_warning) = watch_block(&self.everything, &done, self.noise, self.explained.as_mut());
@@ -1557,6 +1674,7 @@ impl PaneState {
             self.pet_session.save();
             self.emit_header_refresh();
         }
+        self.record_shell_command(&done.command);
         self.last_finished = Some(done);
         let mut rewards = String::new();
         if !unlocked.is_empty() {
@@ -1640,6 +1758,15 @@ impl PaneState {
 
     fn read_editor_line(&mut self, prompt: &str) -> std::io::Result<EditorEvent> {
         let mut editor = std::mem::take(&mut self.editor);
+        let pinned = self.pinned;
+        let mut on_clear = move || {
+            if pinned
+                && let Some(seq) = pin::clear_below()
+            {
+                return seq;
+            }
+            pin::clear_screen_sequence().to_string()
+        };
         let snap = Rc::new(RefCell::new(self.completion_snapshot()));
         let snap_for_comp = Rc::clone(&snap);
         let complete = move |line: &str| {
@@ -1662,13 +1789,22 @@ impl PaneState {
             *snap.borrow_mut() = self.completion_snapshot();
             None
         };
-        let res = editor.read_line_with_cancel(prompt, &complete, &mut on_tick, &STOP);
+        let res = editor.read_line_with_cancel_and_clear(prompt, &complete, &mut on_tick, &mut on_clear, &STOP);
         self.editor = editor;
         res
     }
 
     fn read_watch_line(&mut self, relocate_ticks: &mut u64) -> std::io::Result<EditorEvent> {
         let mut editor = std::mem::take(&mut self.editor);
+        let pinned = self.pinned;
+        let mut on_clear = move || {
+            if pinned
+                && let Some(seq) = pin::clear_below()
+            {
+                return seq;
+            }
+            pin::clear_screen_sequence().to_string()
+        };
         let snap = Rc::new(RefCell::new(self.completion_snapshot()));
         let snap_for_comp = Rc::clone(&snap);
         let complete = move |line: &str| {
@@ -1692,7 +1828,7 @@ impl PaneState {
             *snap.borrow_mut() = self.completion_snapshot();
             async_out
         };
-        let res = editor.read_line_with_cancel(PROMPT, &complete, &mut on_tick, &STOP);
+        let res = editor.read_line_with_cancel_and_clear(PROMPT, &complete, &mut on_tick, &mut on_clear, &STOP);
         self.editor = editor;
         res
     }
@@ -2248,6 +2384,16 @@ impl PaneState {
                     SlashOutcome::Output(note(&format!("unknown tips setting \"{other}\"; use on, off, or next")))
                 }
             },
+            SlashCmd::Clear => {
+                if self.stdout_tty {
+                    SlashOutcome::Output(self.clear_sequence())
+                } else {
+                    SlashOutcome::Output(String::new())
+                }
+            }
+            SlashCmd::History(filter) => {
+                SlashOutcome::Output(format_history(self.editor.history(), &self.recent_shell, filter.as_deref()))
+            }
             SlashCmd::Cheat(cheat) => self.exec_cheat(cheat),
         }
     }
@@ -2979,6 +3125,15 @@ impl LabHost for PaneHost<'_> {
             let mut auto_update: Option<PracticePoll> = None;
             let mut relocate_ticks = 0u64;
             let mut editor = std::mem::take(&mut self.state.editor);
+            let pinned = self.state.pinned;
+            let mut on_clear = move || {
+                if pinned
+                    && let Some(seq) = pin::clear_below()
+                {
+                    return seq;
+                }
+                pin::clear_screen_sequence().to_string()
+            };
             let snap = Rc::new(RefCell::new(self.state.completion_snapshot()));
             let snap_for_comp = Rc::clone(&snap);
             let complete = move |line: &str| {
@@ -3034,6 +3189,7 @@ impl LabHost for PaneHost<'_> {
                         nudge_text.push_str(&why);
                         nudged = true;
                     }
+                    self.state.record_shell_command(&done.command);
                     let rec = RecordedCommand {
                         command: done.command.clone(),
                         exit: done.exit,
@@ -3058,7 +3214,7 @@ impl LabHost for PaneHost<'_> {
                 *snap.borrow_mut() = self.state.completion_snapshot();
                 None
             };
-            let res = editor.read_line_with_cancel(prompt, &complete, &mut on_tick, &cancel);
+            let res = editor.read_line_with_cancel_and_clear(prompt, &complete, &mut on_tick, &mut on_clear, &cancel);
             self.state.editor = editor;
             if let Some(poll) = auto_update.take() {
                 return Some(poll);
@@ -3273,9 +3429,10 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
         lab_xp: None,
         pinned: false,
         last_finished: None,
+        recent_shell: Vec::new(),
         watch: initial_watch,
         stdin: StdinReader::new(typing),
-        editor: LineEditor::new(),
+        editor: LineEditor::load_default(),
     };
     state.refresh_lab_xp();
 
@@ -3512,6 +3669,7 @@ mod tests {
             lab_xp: None,
             pinned: false,
             last_finished: None,
+            recent_shell: Vec::new(),
             watch: WatchTarget::None,
             stdin: StdinReader::new(false),
             editor: LineEditor::new(),
@@ -3805,7 +3963,7 @@ mod tests {
         );
         let Reply::SlashPick { title, defs, .. } = reply("/") else { panic!("expected palette") };
         assert_eq!(title, "Slash commands:");
-        assert_eq!(defs.len(), 13);
+        assert_eq!(defs.len(), 15);
         let Reply::SlashPick { title: amb_title, defs: amb_defs, .. } = reply("/s") else {
             panic!("expected ambiguous")
         };
@@ -3830,7 +3988,11 @@ mod tests {
                 "/noise",
                 "/quiet",
                 "/tips",
+                "/clear",
+                "/history",
                 "/find",
+                "Ctrl+L",
+                "Ctrl+R",
                 "?word",
                 "why",
                 "Enter",
@@ -4612,5 +4774,71 @@ mod tests {
         assert!(list_out.contains("last: cargo test"), "{list_out}");
 
         let _ = std::fs::remove_dir_all(&rec_dir);
+    }
+
+    #[test]
+    fn clear_and_history_slash_commands_and_formatting() {
+        let (dir, _) = recording("clear-and-history");
+
+        // Parsing checks.
+        assert_eq!(parse_slash("/clear"), Some(Reply::Slash(SlashCmd::Clear)));
+        let Some(Reply::Instant(clear_usage)) = parse_slash("/clear extra") else {
+            panic!("expected usage error");
+        };
+        assert!(clear_usage.contains("usage: /clear"), "{clear_usage}");
+        assert_eq!(parse_slash("/history"), Some(Reply::Slash(SlashCmd::History(None))));
+        assert_eq!(
+            parse_slash("/history  git   push "),
+            Some(Reply::Slash(SlashCmd::History(Some("git push".into()))))
+        );
+
+        // /clear emits nothing on non-TTY and full-screen clear on unpinned TTY.
+        let mut non_tty = test_state(&dir, false);
+        assert_eq!(non_tty.exec_slash(SlashCmd::Clear), SlashOutcome::Output(String::new()));
+        let mut tty = test_state(&dir, true);
+        assert_eq!(tty.exec_slash(SlashCmd::Clear), SlashOutcome::Output("\x1b[2J\x1b[H".to_string()));
+
+        // /history empty state.
+        let SlashOutcome::Output(empty) = tty.exec_slash(SlashCmd::History(None)) else { panic!() };
+        assert!(empty.contains("No history yet."), "{empty}");
+        let SlashOutcome::Output(empty_filter) = tty.exec_slash(SlashCmd::History(Some("nope".into()))) else {
+            panic!()
+        };
+        assert!(empty_filter.contains("No history entries matching \"nope\"."), "{empty_filter}");
+
+        // /history renders pane queries and watched shell commands with optional substring filter.
+        let hist_path = dir.join("history");
+        tui::save_history(
+            &hist_path,
+            &["how to untar".into(), "git status".into(), "list large files".into(), "GIT push origin".into()],
+        )
+        .unwrap();
+        let ed = LineEditor::with_history_path(Some(hist_path));
+        tty.editor = ed;
+        tty.record_shell_command("ls -la");
+        tty.record_shell_command("ls -la");
+        tty.record_shell_command("git diff");
+        assert_eq!(tty.recent_shell, vec!["ls -la".to_string(), "git diff".to_string()]);
+
+        let SlashOutcome::Output(all) = tty.exec_slash(SlashCmd::History(None)) else { panic!() };
+        assert!(all.contains("Recent pane queries:"), "{all}");
+        assert!(all.contains("how to untar") && all.contains("GIT push origin"), "{all}");
+        assert!(all.contains("Recent watched shell commands:"), "{all}");
+        assert!(all.contains("ls -la") && all.contains("git diff"), "{all}");
+        assert!(all.contains("Ctrl+R"), "{all}");
+
+        let SlashOutcome::Output(filtered) = tty.exec_slash(SlashCmd::History(Some("git".into()))) else { panic!() };
+        assert!(filtered.contains("git status") && filtered.contains("GIT push origin"), "{filtered}");
+        assert!(filtered.contains("git diff"), "{filtered}");
+        assert!(!filtered.contains("how to untar") && !filtered.contains("ls -la"), "{filtered}");
+
+        // Caps recent_shell at MAX_RECENT_SHELL.
+        for i in 0..60 {
+            tty.record_shell_command(&format!("shell-{i}"));
+        }
+        assert_eq!(tty.recent_shell.len(), MAX_RECENT_SHELL);
+        assert_eq!(tty.recent_shell.last().map(String::as_str), Some("shell-59"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

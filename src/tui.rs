@@ -6,16 +6,140 @@
 //! `\x1b[{n}A`, `\x1b[{col}G`) so background 220 ms animations and tip rotations never collide.
 
 use crate::style::{self, Role};
-use std::io::{BufRead, IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, ErrorKind, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
 const TICK_INTERVAL: Duration = Duration::from_millis(220);
 const ESC_WAIT_MS: i32 = 25;
 const MAX_DROPDOWN_ROWS: usize = 6;
-const MAX_HISTORY: usize = 100;
+pub const MAX_HISTORY: usize = 500;
+static HISTORY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+// ---------------------------------------------------------------------------
+// Persistent prompt history ($XDG_STATE_HOME/huh/history, 0600, pure std)
+// ---------------------------------------------------------------------------
+
+/// `$XDG_STATE_HOME/huh/history`, or `~/.local/state/huh/history`.
+pub fn history_path(xdg_state: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    match xdg_state.filter(|v| !v.is_empty()) {
+        Some(dir) => Some(Path::new(dir).join("huh/history")),
+        None => Some(Path::new(home.filter(|v| !v.is_empty())?).join(".local/state/huh/history")),
+    }
+}
+
+/// Default prompt history path from the process environment.
+pub fn default_history_path() -> Option<PathBuf> {
+    history_path(std::env::var("XDG_STATE_HOME").ok().as_deref(), std::env::var("HOME").ok().as_deref())
+}
+
+/// Returns `true` when `HUH_NO_HISTORY` disables persistent history (non-empty and not `0`/`false`).
+pub fn history_disabled_from_env(val: Option<&str>) -> bool {
+    matches!(val.map(str::trim), Some(v) if !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// Whether persistent prompt history is enabled in this process.
+pub fn history_enabled() -> bool {
+    !history_disabled_from_env(std::env::var("HUH_NO_HISTORY").ok().as_deref())
+}
+
+fn sanitize_history_entry(line: &str) -> Option<String> {
+    let clean = line.replace(['\r', '\n'], " ");
+    if clean.trim().is_empty() { None } else { Some(clean) }
+}
+
+fn ensure_history_mode_0600(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Loads up to [`MAX_HISTORY`] prompt history entries (oldest to newest), skipping blank lines
+/// and collapsing consecutive duplicates.
+pub fn load_history(path: &Path) -> Vec<String> {
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut entries: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let Some(line) = sanitize_history_entry(raw) else {
+            continue;
+        };
+        if entries.last().is_some_and(|last| last == &line) {
+            continue;
+        }
+        entries.push(line);
+    }
+    if entries.len() > MAX_HISTORY {
+        let excess = entries.len() - MAX_HISTORY;
+        entries.drain(..excess);
+    }
+    entries
+}
+
+/// Atomically writes up to the newest [`MAX_HISTORY`] prompt history entries to `path` (`0600` on
+/// Unix) using pure `std` temp-file + rename.
+pub fn save_history(path: &Path, entries: &[String]) -> std::io::Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+
+    let start = entries.len().saturating_sub(MAX_HISTORY);
+    let mut body = String::new();
+    for entry in &entries[start..] {
+        if let Some(clean) = sanitize_history_entry(entry) {
+            body.push_str(&clean);
+            body.push('\n');
+        }
+    }
+
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("history");
+    let seq = HISTORY_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(body.as_bytes())?;
+        file.flush()?;
+        ensure_history_mode_0600(&tmp)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
+}
+
+/// Removes a history file if present (used by tests or cleanup).
+#[allow(dead_code)]
+pub fn clear_history_file(path: &Path) -> std::io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Terminal detection & Linux raw-mode RAII guard
@@ -283,6 +407,8 @@ pub enum Key {
     CtrlD,
     CtrlA,
     CtrlE,
+    CtrlL,
+    CtrlR,
     CtrlU,
     CtrlW,
     Char(char),
@@ -373,6 +499,8 @@ pub fn parse_key_bytes(buf: &[u8]) -> (Option<Key>, usize) {
         0x03 => (Some(Key::CtrlC), 1),
         0x04 => (Some(Key::CtrlD), 1),
         0x05 => (Some(Key::CtrlE), 1),
+        0x0c => (Some(Key::CtrlL), 1),
+        0x12 => (Some(Key::CtrlR), 1),
         0x15 => (Some(Key::CtrlU), 1),
         0x17 => (Some(Key::CtrlW), 1),
         0x1b => {
@@ -950,6 +1078,30 @@ pub enum EditorEvent {
     Interrupted,
 }
 
+/// Active `Ctrl+R` reverse incremental history search state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReverseSearch {
+    pub query: String,
+    pub match_idx: Option<usize>,
+    pub saved_buf: String,
+    pub saved_cursor: usize,
+}
+
+/// Finds the newest entry at or before `from_inclusive` matching `query` case-insensitively.
+pub fn find_reverse_match(history: &[String], query: &str, from_inclusive: Option<usize>) -> Option<usize> {
+    if history.is_empty() {
+        return None;
+    }
+    let start = from_inclusive.unwrap_or(history.len() - 1).min(history.len() - 1);
+    let needle = query.to_lowercase();
+    for idx in (0..=start).rev() {
+        if needle.is_empty() || history[idx].to_lowercase().contains(&needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 /// Pure, testable editing state for [`LineEditor`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditorState {
@@ -959,6 +1111,7 @@ pub struct EditorState {
     pub selected: usize,
     pub history_pos: Option<usize>,
     pub saved_draft: String,
+    pub search: Option<ReverseSearch>,
 }
 
 impl EditorState {
@@ -1142,14 +1295,126 @@ impl EditorState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EditorStep {
     Continue,
+    Clear,
     SubmitAuto(String),
     SubmitNormal(String),
     Finish(EditorEvent),
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn step_editor(state: &mut EditorState, history: &[String], completions: &[Completion], key: Key) -> EditorStep {
+fn step_reverse_search(state: &mut EditorState, history: &[String], key: Key) -> EditorStep {
+    let Some(mut search) = state.search.take() else {
+        return EditorStep::Continue;
+    };
     match key {
+        Key::CtrlL => {
+            state.search = Some(search);
+            return EditorStep::Clear;
+        }
+        Key::CtrlC => {
+            return EditorStep::Finish(EditorEvent::Interrupted);
+        }
+        Key::CtrlD => {
+            if search.saved_buf.is_empty() && search.query.is_empty() {
+                return EditorStep::Finish(EditorEvent::Eof);
+            }
+            state.set_text(&search.saved_buf);
+            state.cursor = search.saved_cursor.min(state.char_len());
+            return EditorStep::Continue;
+        }
+        Key::Esc => {
+            state.set_text(&search.saved_buf);
+            state.cursor = search.saved_cursor.min(state.char_len());
+            state.dropdown_open = false;
+            return EditorStep::Continue;
+        }
+        Key::CtrlR => {
+            let next_from = match search.match_idx {
+                Some(0) => Some(0),
+                Some(idx) => Some(idx - 1),
+                None => None,
+            };
+            if let Some(found) = find_reverse_match(history, &search.query, next_from) {
+                search.match_idx = Some(found);
+            }
+            state.search = Some(search);
+        }
+        Key::Char(c) => {
+            search.query.push(c);
+            search.match_idx = find_reverse_match(history, &search.query, None);
+            state.search = Some(search);
+        }
+        Key::Backspace => {
+            search.query.pop();
+            search.match_idx = find_reverse_match(history, &search.query, None);
+            state.search = Some(search);
+        }
+        Key::CtrlU => {
+            search.query.clear();
+            search.match_idx = find_reverse_match(history, "", None);
+            state.search = Some(search);
+        }
+        Key::CtrlW => {
+            let trimmed = search.query.trim_end_matches(char::is_whitespace);
+            let cut = trimmed.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            search.query.truncate(cut);
+            search.match_idx = find_reverse_match(history, &search.query, None);
+            state.search = Some(search);
+        }
+        Key::Enter => {
+            if let Some(idx) = search.match_idx
+                && let Some(entry) = history.get(idx)
+            {
+                state.set_text(entry);
+                state.history_pos = None;
+                state.dropdown_open = false;
+                return EditorStep::SubmitNormal(entry.clone());
+            }
+            state.set_text(&search.saved_buf);
+            state.cursor = search.saved_cursor.min(state.char_len());
+        }
+        Key::Left | Key::Right | Key::Home | Key::End | Key::CtrlA | Key::CtrlE | Key::Tab => {
+            if let Some(idx) = search.match_idx
+                && let Some(entry) = history.get(idx)
+            {
+                state.set_text(entry);
+                state.history_pos = None;
+            } else {
+                state.set_text(&search.saved_buf);
+                state.cursor = search.saved_cursor.min(state.char_len());
+            }
+            state.dropdown_open = false;
+            match key {
+                Key::Left => state.move_left(),
+                Key::Right => state.move_right(),
+                Key::Home | Key::CtrlA => state.home(),
+                Key::End | Key::CtrlE => state.end(),
+                _ => {}
+            }
+        }
+        _ => {
+            state.search = Some(search);
+        }
+    }
+    EditorStep::Continue
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn step_editor(state: &mut EditorState, history: &[String], completions: &[Completion], key: Key) -> EditorStep {
+    if state.search.is_some() {
+        return step_reverse_search(state, history, key);
+    }
+    match key {
+        Key::CtrlL => return EditorStep::Clear,
+        Key::CtrlR => {
+            state.dropdown_open = false;
+            state.search = Some(ReverseSearch {
+                query: String::new(),
+                match_idx: find_reverse_match(history, "", None),
+                saved_buf: state.buf.clone(),
+                saved_cursor: state.cursor_col(),
+            });
+        }
         Key::Left => state.move_left(),
         Key::Right => state.move_right(),
         Key::Home | Key::CtrlA => state.home(),
@@ -1253,6 +1518,17 @@ fn format_prompt_and_col(prompt: &str, buf: &str, cursor_char_idx: usize, cols: 
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn format_search_prompt_and_col(search: &ReverseSearch, history: &[String], cols: u16) -> (String, usize) {
+    let matched = search.match_idx.and_then(|idx| history.get(idx)).map(String::as_str).unwrap_or("");
+    let label = if search.match_idx.is_some() || history.is_empty() && search.query.is_empty() {
+        format!("(reverse-i-search)`{}`: ", search.query)
+    } else {
+        format!("(failing reverse-i-search)`{}`: ", search.query)
+    };
+    format_prompt_and_col(&label, matched, matched.chars().count(), cols)
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn render_dropdown_lines(completions: &[Completion], selected: usize, cols: u16) -> Vec<String> {
     if completions.is_empty() {
         return Vec::new();
@@ -1297,12 +1573,19 @@ fn draw_editor(
     out: &mut impl Write,
     prompt: &str,
     state: &EditorState,
+    history: &[String],
     completions: &[Completion],
     cols: u16,
 ) -> std::io::Result<()> {
-    let (prompt_line, col) = format_prompt_and_col(prompt, state.text(), state.cursor_col(), cols);
-    let dropdown =
-        if state.dropdown_open { render_dropdown_lines(completions, state.selected, cols) } else { Vec::new() };
+    let (prompt_line, col) = match &state.search {
+        Some(search) => format_search_prompt_and_col(search, history, cols),
+        None => format_prompt_and_col(prompt, state.text(), state.cursor_col(), cols),
+    };
+    let dropdown = if state.dropdown_open && state.search.is_none() {
+        render_dropdown_lines(completions, state.selected, cols)
+    } else {
+        Vec::new()
+    };
     write!(out, "\r\x1b[2K\x1b[J{prompt_line}")?;
     for row in &dropdown {
         write!(out, "\n{row}")?;
@@ -1327,18 +1610,36 @@ fn commit_prompt_and_newline(out: &mut impl Write, prompt: &str, submitted: &str
     out.flush()
 }
 
-/// Interactive single-line editor with command history, typewriter prefill preservation, and live
-/// `/` fuzzy completion dropdowns.
+/// Interactive single-line editor with persistent command history, `Ctrl+R` reverse search,
+/// `Ctrl+L` screen clear, typewriter prefill preservation, and live `/` fuzzy completion dropdowns.
 #[derive(Clone, Debug, Default)]
 pub struct LineEditor {
     history: Vec<String>,
+    history_path: Option<PathBuf>,
     prefill: Vec<u8>,
 }
 
 impl LineEditor {
-    /// Creates an empty `LineEditor`.
+    /// Creates an in-memory-only `LineEditor` (never reads or writes disk).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a `LineEditor` backed by `path` (loads existing entries if present).
+    pub fn with_history_path(path: Option<PathBuf>) -> Self {
+        let history = path.as_deref().map(load_history).unwrap_or_default();
+        Self { history, history_path: path, prefill: Vec::new() }
+    }
+
+    /// Creates a `LineEditor` using `$XDG_STATE_HOME/huh/history` (or `~/.local/state/huh/history`)
+    /// unless `HUH_NO_HISTORY=1` disables persistence.
+    pub fn load_default() -> Self {
+        if history_enabled() { Self::with_history_path(default_history_path()) } else { Self::new() }
+    }
+
+    /// Returns recorded prompt history entries (oldest to newest).
+    pub fn history(&self) -> &[String] {
+        &self.history
     }
 
     /// Appends `text` bytes to be consumed at the start of the next [`LineEditor::read_line`].
@@ -1347,17 +1648,20 @@ impl LineEditor {
     }
 
     fn push_history(&mut self, line: &str) {
-        if line.trim().is_empty() {
+        let Some(clean) = sanitize_history_entry(line) else {
             return;
-        }
-        if self.history.last().is_some_and(|last| last == line) {
+        };
+        if self.history.last().is_some_and(|last| last == &clean) {
             return;
         }
         if self.history.len() >= MAX_HISTORY {
             let excess = self.history.len() + 1 - MAX_HISTORY;
             self.history.drain(..excess);
         }
-        self.history.push(line.to_string());
+        self.history.push(clean);
+        if let Some(path) = &self.history_path {
+            let _ = save_history(path, &self.history);
+        }
     }
 
     /// Reads one submitted line, handling raw-mode editing, live completions, and `on_tick` async
@@ -1375,11 +1679,25 @@ impl LineEditor {
 
     /// Same as [`LineEditor::read_line`], aborting cleanly when `cancel` becomes `true` (saving any
     /// partial input into `prefill` for the next read).
+    #[allow(dead_code)]
     pub fn read_line_with_cancel(
         &mut self,
         prompt: &str,
         complete: &dyn Fn(&str) -> Vec<Completion>,
         on_tick: &mut dyn FnMut() -> Option<String>,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<EditorEvent> {
+        self.read_line_with_cancel_and_clear(prompt, complete, on_tick, &mut || "\x1b[2J\x1b[H".to_string(), cancel)
+    }
+
+    /// Same as [`LineEditor::read_line_with_cancel`], calling `on_clear` when `Ctrl+L` is pressed
+    /// so pinned headers remain intact while only scrolling content below is cleared.
+    pub fn read_line_with_cancel_and_clear(
+        &mut self,
+        prompt: &str,
+        complete: &dyn Fn(&str) -> Vec<Completion>,
+        on_tick: &mut dyn FnMut() -> Option<String>,
+        on_clear: &mut dyn FnMut() -> String,
         cancel: &AtomicBool,
     ) -> std::io::Result<EditorEvent> {
         if cancel.load(Ordering::Relaxed) {
@@ -1389,10 +1707,10 @@ impl LineEditor {
         if is_interactive_tty()
             && let Some(guard) = RawModeGuard::new()
         {
-            return self.read_line_tty(&guard, prompt, complete, on_tick, cancel);
+            return self.read_line_tty(&guard, prompt, complete, on_tick, on_clear, cancel);
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (complete, on_tick);
+        let _ = (complete, on_tick, on_clear);
         let mut stdin = std::io::stdin().lock();
         let mut stdout = std::io::stdout().lock();
         read_line_plain(self, prompt, &mut stdin, &mut stdout)
@@ -1405,6 +1723,7 @@ impl LineEditor {
         prompt: &str,
         complete: &dyn Fn(&str) -> Vec<Completion>,
         on_tick: &mut dyn FnMut() -> Option<String>,
+        on_clear: &mut dyn FnMut() -> String,
         cancel: &AtomicBool,
     ) -> std::io::Result<EditorEvent> {
         let mut state = EditorState::new();
@@ -1420,6 +1739,14 @@ impl LineEditor {
                 let completions = complete(state.text());
                 match step_editor(&mut state, &self.history, &completions, key) {
                     EditorStep::Continue => {}
+                    EditorStep::Clear => {
+                        let seq = on_clear();
+                        if !seq.is_empty() {
+                            let mut out = std::io::stdout().lock();
+                            write!(out, "{seq}")?;
+                            out.flush()?;
+                        }
+                    }
                     EditorStep::SubmitAuto(submitted) => {
                         self.prefill = read_buf;
                         self.push_history(&submitted);
@@ -1464,7 +1791,7 @@ impl LineEditor {
             if dirty {
                 let completions = complete(state.text());
                 let mut out = std::io::stdout().lock();
-                draw_editor(&mut out, prompt, &state, &completions, size.1)?;
+                draw_editor(&mut out, prompt, &state, &self.history, &completions, size.1)?;
                 dirty = false;
             }
 
@@ -1523,6 +1850,15 @@ impl LineEditor {
                     let completions = complete(state.text());
                     match step_editor(&mut state, &self.history, &completions, key) {
                         EditorStep::Continue => dirty = true,
+                        EditorStep::Clear => {
+                            let seq = on_clear();
+                            if !seq.is_empty() {
+                                let mut out = std::io::stdout().lock();
+                                write!(out, "{seq}")?;
+                                out.flush()?;
+                            }
+                            dirty = true;
+                        }
                         EditorStep::SubmitAuto(submitted) => {
                             self.prefill = read_buf;
                             let mut out = std::io::stdout().lock();
@@ -1580,7 +1916,7 @@ impl LineEditor {
                     let cols = term_size().map_or(80, |(_, c)| c);
                     last_size.1 = cols;
                     let completions = complete(state.text());
-                    draw_editor(&mut out, prompt, &state, &completions, cols)?;
+                    draw_editor(&mut out, prompt, &state, &self.history, &completions, cols)?;
                     dirty = false;
                 }
             }
@@ -1689,7 +2025,8 @@ mod tests {
         assert_eq!(parse_key_bytes(&[0x05]), (Some(Key::CtrlE), 1));
         assert_eq!(parse_key_bytes(&[0x15]), (Some(Key::CtrlU), 1));
         assert_eq!(parse_key_bytes(&[0x17]), (Some(Key::CtrlW), 1));
-        assert_eq!(parse_key_bytes(&[0x0c]), (None, 1));
+        assert_eq!(parse_key_bytes(&[0x0c]), (Some(Key::CtrlL), 1));
+        assert_eq!(parse_key_bytes(&[0x12]), (Some(Key::CtrlR), 1));
 
         // Esc, CSI, SS3, Alt+key
         assert_eq!(parse_key_bytes(&[0x1b]), (Some(Key::Esc), 1));
@@ -1976,12 +2313,129 @@ mod tests {
         assert_eq!(read_line_plain(&mut editor, "huh> ", &mut r, &mut w).unwrap(), EditorEvent::Eof);
         assert_eq!(editor.history, vec!["first".to_string(), "second".to_string()]);
 
-        for i in 0..110 {
+        for i in 0..510 {
             editor.push_history(&format!("cmd-{i}"));
         }
-        assert_eq!(editor.history.len(), 100);
+        assert_eq!(editor.history.len(), 500);
         assert_eq!(editor.history.first().map(String::as_str), Some("cmd-10"));
-        assert_eq!(editor.history.last().map(String::as_str), Some("cmd-109"));
+        assert_eq!(editor.history.last().map(String::as_str), Some("cmd-509"));
+    }
+
+    #[test]
+    fn history_path_env_toggle_atomic_persistence_and_0600_perms() {
+        assert_eq!(history_path(Some("/s"), Some("/h")).unwrap(), Path::new("/s/huh/history"));
+        assert_eq!(history_path(None, Some("/h")).unwrap(), Path::new("/h/.local/state/huh/history"));
+        assert_eq!(history_path(Some(""), Some("/h")).unwrap(), Path::new("/h/.local/state/huh/history"));
+        assert_eq!(history_path(None, None), None);
+
+        assert!(history_disabled_from_env(Some("1")));
+        assert!(history_disabled_from_env(Some("true")));
+        assert!(!history_disabled_from_env(Some("0")));
+        assert!(!history_disabled_from_env(Some("false")));
+        assert!(!history_disabled_from_env(Some("")));
+        assert!(!history_disabled_from_env(None));
+
+        let dir = std::env::temp_dir().join(format!("huh-history-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let hist_file = dir.join("history");
+
+        assert!(load_history(&hist_file).is_empty());
+
+        let mut ed = LineEditor::with_history_path(Some(hist_file.clone()));
+        ed.push_history("git status");
+        ed.push_history("git status");
+        ed.push_history("   ");
+        ed.push_history("tar -xzf foo.tgz\nbar");
+        assert_eq!(ed.history(), &["git status".to_string(), "tar -xzf foo.tgz bar".to_string()]);
+
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&hist_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "expected 0600 perms, got {mode:o}");
+        }
+
+        // Reload in a fresh editor.
+        let reloaded = LineEditor::with_history_path(Some(hist_file.clone()));
+        assert_eq!(reloaded.history(), ed.history());
+
+        // Capped at MAX_HISTORY (500) on save and load.
+        let many: Vec<String> = (0..520).map(|i| format!("entry-{i}")).collect();
+        save_history(&hist_file, &many).unwrap();
+        let capped = load_history(&hist_file);
+        assert_eq!(capped.len(), MAX_HISTORY);
+        assert_eq!(capped.first().map(String::as_str), Some("entry-20"));
+        assert_eq!(capped.last().map(String::as_str), Some("entry-519"));
+
+        assert!(clear_history_file(&hist_file).unwrap());
+        assert!(!clear_history_file(&hist_file).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_l_and_ctrl_r_reverse_search_workflow() {
+        let mut st = EditorState::new();
+        let history = vec![
+            "git clone repo".to_string(),
+            "tar -xzf a.tgz".to_string(),
+            "git status".to_string(),
+            "GIT commit -m fix".to_string(),
+        ];
+
+        // Ctrl+L clears without dropping current buffer.
+        st.set_text("draft");
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlL), EditorStep::Clear);
+        assert_eq!(st.text(), "draft");
+
+        // Ctrl+R enters search mode and saves draft; typing narrows case-insensitively.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlR), EditorStep::Continue);
+        assert_eq!(st.search.as_ref().unwrap().match_idx, Some(3));
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('g')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('i')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('t')), EditorStep::Continue);
+        assert_eq!(st.search.as_ref().unwrap().match_idx, Some(3));
+
+        // Prompt renders match cleanly and stays within cols-1.
+        let (prompt, col) = format_search_prompt_and_col(st.search.as_ref().unwrap(), &history, 80);
+        assert!(prompt.contains("(reverse-i-search)`git`: GIT commit -m fix"), "{prompt}");
+        assert!(col <= 80);
+
+        // Ctrl+R again cycles backward to older matches.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlR), EditorStep::Continue);
+        assert_eq!(st.search.as_ref().unwrap().match_idx, Some(2));
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlR), EditorStep::Continue);
+        assert_eq!(st.search.as_ref().unwrap().match_idx, Some(0));
+
+        // Ctrl+L works inside search mode without cancelling search.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlL), EditorStep::Clear);
+        assert!(st.search.is_some());
+
+        // Non-matching query displays failing prompt.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('z')), EditorStep::Continue);
+        assert_eq!(st.search.as_ref().unwrap().match_idx, None);
+        let (fail_prompt, _) = format_search_prompt_and_col(st.search.as_ref().unwrap(), &history, 80);
+        assert!(fail_prompt.contains("(failing reverse-i-search)`gitz`: "), "{fail_prompt}");
+
+        // Esc cancels search and restores original draft.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Esc), EditorStep::Continue);
+        assert!(st.search.is_none());
+        assert_eq!(st.text(), "draft");
+
+        // Enter accepts matched entry and submits it ("ta" matches "git s[ta]tus", "tar" narrows to tar).
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlR), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('t')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('a')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('r')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Enter), EditorStep::SubmitNormal("tar -xzf a.tgz".into()));
+        assert!(st.search.is_none());
+        assert_eq!(st.text(), "tar -xzf a.tgz");
+
+        // Right/Tab accepts match into buffer without submitting.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlR), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('s')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('t')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Right), EditorStep::Continue);
+        assert!(st.search.is_none());
+        assert_eq!(st.text(), "git status");
     }
 
     #[test]

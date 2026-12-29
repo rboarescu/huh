@@ -248,6 +248,19 @@ pub fn refresh_sequence(lines: &[String]) -> String {
     format!("\x1b7{}\x1b8", draw(lines))
 }
 
+/// Clears only the scrolling area below a header of `header_rows` rows, placing the cursor at the
+/// top row of the scroll region while leaving the logo, Pebble sprite, status/tip lines, and
+/// DECSTBM scroll region untouched.
+pub fn clear_below_sequence(header_rows: usize, rows: u16) -> String {
+    let top = header_rows.saturating_add(1).min(usize::from(rows.max(1)));
+    format!("\x1b[{top};1H\x1b[J")
+}
+
+/// Full-screen clear used when header pinning is inactive or paused.
+pub fn clear_screen_sequence() -> &'static str {
+    "\x1b[2J\x1b[H"
+}
+
 /// Region off, cursor on the bottom row (resetting the region homes the cursor, into the header).
 pub fn unpin_sequence(rows: u16) -> String {
     format!("\x1b[r\x1b[{rows};1H")
@@ -572,6 +585,18 @@ pub fn refresh_pet_frame(info: &HeaderInfo) -> Option<String> {
     let st = guard.as_mut()?;
     let cols = size().map_or(st.cols, |s| s.1);
     st.apply_refresh(info, theme_colors(style::active_sprite_rgb()), cols)
+}
+
+/// Clears only the scrolling content below the pinned header, returning `None` when pinning is
+/// inactive or paused.
+pub fn clear_below() -> Option<String> {
+    let guard = state();
+    let st = guard.as_ref()?;
+    if !st.active || st.paused {
+        return None;
+    }
+    let rows = size().map_or(st.rows, |s| s.0);
+    Some(clear_below_sequence(st.header_rows, rows))
 }
 
 /// Before a full-screen program takes the terminal (`huh find`): clears any Kitty sprite and turns the region off.
@@ -1072,5 +1097,26 @@ mod tests {
         assert!(shrink.contains("\x1b[7;30r"), "{shrink}");
         assert!(shrink.contains("\x1b[7;1H\x1b[2K"), "{shrink}");
         assert!(shrink.contains("\x1b[1;25H\x1b_Ga=T"), "{shrink}");
+    }
+
+    #[test]
+    fn clear_below_sequence_preserves_header_kitty_and_decstbm() {
+        // 6-row header (no tip) clears starting at row 7.
+        let seq6 = clear_below_sequence(6, 30);
+        assert_eq!(seq6, "\x1b[7;1H\x1b[J");
+        assert!(!seq6.contains("\x1b[2J"), "must never clear full screen");
+        assert!(!seq6.contains("r"), "must never touch DECSTBM");
+        assert!(!seq6.contains("_Ga=d"), "must never delete Kitty sprite");
+
+        // 7-row header (with tip) clears starting at row 8.
+        let seq7 = clear_below_sequence(7, 30);
+        assert_eq!(seq7, "\x1b[8;1H\x1b[J");
+
+        // Degenerate tiny terminal clamps cleanly without panicking.
+        assert_eq!(clear_below_sequence(7, 4), "\x1b[4;1H\x1b[J");
+        assert_eq!(clear_below_sequence(0, 0), "\x1b[1;1H\x1b[J");
+
+        // Unpinned fallback clears entire screen and homes cursor.
+        assert_eq!(clear_screen_sequence(), "\x1b[2J\x1b[H");
     }
 }

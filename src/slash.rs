@@ -1,9 +1,9 @@
 //! Slash command definitions, live fuzzy completions, and submit-time fuzzy resolution.
 //!
-//! Covers all 13 pane slash commands (`/mode`, `/watch`, `/lab`, `/attach`, `/safety`,
-//! `/theme`, `/pet`, `/speed`, `/noise`, `/quiet`, `/tips`, `/find`, `/help`) while guarding
-//! Unix paths (`/etc/hosts`, `/usr/bin/env`) and non-matching word extensions (`/finder`,
-//! `/modeled`).
+//! Covers all 15 pane slash commands (`/mode`, `/watch`, `/lab`, `/attach`, `/safety`,
+//! `/theme`, `/pet`, `/speed`, `/noise`, `/quiet`, `/tips`, `/find`, `/help`, `/clear`,
+//! `/history`) while guarding Unix paths (`/etc/hosts`, `/usr/bin/env`) and non-matching word
+//! extensions (`/finder`, `/modeled`).
 
 use crate::find;
 use crate::pet::Species;
@@ -17,7 +17,7 @@ pub struct SlashDef {
     pub usage: &'static str,
 }
 
-/// All 13 companion-pane slash commands in display order.
+/// All 15 companion-pane slash commands in display order.
 pub const COMMANDS: &[SlashDef] = &[
     SlashDef { name: "/mode", summary: "Switch Watch / Lab mode", usage: "/mode [watch|lab]" },
     SlashDef { name: "/watch", summary: "Switch to Watch mode", usage: "/watch" },
@@ -40,6 +40,8 @@ pub const COMMANDS: &[SlashDef] = &[
     SlashDef { name: "/tips", summary: "Toggle or cycle header tips", usage: "/tips [on|off|next]" },
     SlashDef { name: "/find", summary: "Fuzzy search catalog & tools", usage: "/find [words]" },
     SlashDef { name: "/help", summary: "Show pane commands", usage: "/help" },
+    SlashDef { name: "/clear", summary: "Clear pane content below header", usage: "/clear" },
+    SlashDef { name: "/history", summary: "Search recent pane queries & commands", usage: "/history [filter]" },
 ];
 
 /// One completion candidate shown in the live `/` dropdown.
@@ -305,7 +307,7 @@ fn resolve_command(cmd_token: &str) -> Resolved<&'static SlashDef> {
 // ---------------------------------------------------------------------------
 
 fn stage1_completion(def: &SlashDef) -> SlashCompletion {
-    let zero_arg = matches!(def.name, "/watch" | "/help");
+    let zero_arg = matches!(def.name, "/watch" | "/help" | "/clear");
     SlashCompletion {
         insert: if zero_arg { def.name.to_string() } else { format!("{} ", def.name) },
         display: def.name.to_string(),
@@ -611,7 +613,7 @@ pub fn resolve_submit(line: &str) -> FuzzyResolution {
     }
 
     match def.name {
-        "/find" | "/lab" | "/watch" | "/help" => {
+        "/find" | "/lab" | "/watch" | "/help" | "/clear" | "/history" => {
             finish_resolution(cmd_exact, format!("{} {}", def.name, args.join(" ")))
         }
         "/pet" => resolve_pet_submit(def, cmd_exact, &args),
@@ -701,7 +703,7 @@ mod tests {
             names,
             [
                 "/mode", "/watch", "/lab", "/attach", "/safety", "/theme", "/pet", "/speed", "/noise", "/quiet",
-                "/tips", "/find", "/help",
+                "/tips", "/find", "/help", "/clear", "/history",
             ]
         );
         for def in COMMANDS {
@@ -738,7 +740,7 @@ mod tests {
     #[test]
     fn stage1_completions_cover_palette_prefixes_and_fuzzy_commands() {
         let all = completions("/", &[]);
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 15);
         assert_eq!(all[0].display, "/mode");
         assert_eq!(all[0].insert, "/mode ");
         assert!(all[0].auto_submit);
@@ -1020,5 +1022,46 @@ mod tests {
         assert_eq!(resolve_submit("/modeled"), FuzzyResolution::Unknown("/modeled".into()));
         assert_eq!(resolve_submit("/pwd"), FuzzyResolution::Unknown("/pwd".into()));
         assert_eq!(resolve_submit("/zzzz"), FuzzyResolution::Unknown("/zzzz".into()));
+    }
+
+    #[test]
+    fn clear_and_history_completions_and_submit_resolution() {
+        let all = completions("/", &[]);
+        let clear = all.iter().find(|c| c.display == "/clear").unwrap();
+        assert_eq!(clear.insert, "/clear");
+        assert!(clear.auto_submit);
+        let history = all.iter().find(|c| c.display == "/history").unwrap();
+        assert_eq!(history.insert, "/history ");
+        assert!(history.auto_submit);
+
+        let cl = completions("/cl", &[]);
+        assert_eq!(cl.len(), 1);
+        assert_eq!(cl[0].display, "/clear");
+        assert_eq!(cl[0].insert, "/clear");
+
+        let hi = completions("/hi", &[]);
+        assert_eq!(hi.len(), 1);
+        assert_eq!(hi[0].display, "/history");
+        assert_eq!(hi[0].insert, "/history ");
+
+        // Zero-arg /clear and free-form /history emit no sub-argument dropdown noise.
+        assert!(completions("/clear ", &[]).is_empty());
+        assert!(completions("/history ", &[]).is_empty());
+        assert!(completions("/history git", &[]).is_empty());
+
+        // Submit resolution preserves arguments verbatim.
+        assert_eq!(resolve_submit("/clear"), FuzzyResolution::Exact("/clear".into()));
+        assert_eq!(resolve_submit("/CLEAR"), FuzzyResolution::Exact("/clear".into()));
+        assert_eq!(
+            resolve_submit("/cl"),
+            FuzzyResolution::Unique { resolved: "/clear".into(), note: "→ /clear".into() }
+        );
+        assert_eq!(resolve_submit("/history"), FuzzyResolution::Exact("/history".into()));
+        assert_eq!(resolve_submit("/history  git   push "), FuzzyResolution::Exact("/history git push".into()));
+        assert_eq!(
+            resolve_submit("/hist tar"),
+            FuzzyResolution::Unique { resolved: "/history tar".into(), note: "→ /history tar".into() }
+        );
+        assert_eq!(resolve_submit("/clear extra"), FuzzyResolution::Exact("/clear extra".into()));
     }
 }
