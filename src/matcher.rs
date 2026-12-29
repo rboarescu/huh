@@ -1702,7 +1702,9 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
     let pattern_delete = delete_verb && crate::extract::extract("file_glob", q.raw).is_some_and(|g| g.contains('*'))
         && q.has_any(&["files", "file"]);
     let installs = q.has_any(&["install", "uninstall", "package", "remove"]);
-    let dns_lookup = !installs && q.has_any(&["dns lookup", "dns record", "dns records", "mx record", "mx records", "dig", "nameserver", "nameservers", "txt record", "resolve the domain", "look up the domain"])
+    let dns_lookup = !installs
+        && (q.has_any(&["dns lookup", "dns record", "dns records", "mx record", "mx records", "dig", "txt record", "resolve the domain", "look up the domain"])
+            || (q.has_any(&["nameserver", "nameservers"]) && q.has_domain_token()))
         || (q.has_exact_word("mx") && q.has_domain_token());
     let who_else = q.has_any(&["who is logged in", "who's logged in", "users logged in", "logged in users", "who is online"]);
     let power_machine = q.is_power_request(true) || q.is_power_request(false);
@@ -1771,7 +1773,7 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
         "shutdown cancel" if asks_cancel => bonus += 14.0,
         "systemctl failed" if q.has_any(&["failed", "failing", "broken", "crashed"]) && q.has_any(&["service", "services", "unit", "units", "daemon", "daemons"]) => bonus += 13.0,
         "systemctl status" if !power_machine && !git_words && !docker_words
-            && ((q.has_word("status") && !q.has_any(&["tailscale", "battery", "wifi", "network", "omarchy", "vpn", "raid", "user service"]))
+            && ((q.has_word("status") && !q.has_any(&["tailscale", "battery", "wifi", "network", "omarchy", "vpn", "raid", "user service", "dns"]))
                 || (has_is_running && q.has_any(&["service", "daemon", "unit"]))) => bonus += 9.5,
         "find delete" if delete_verb && (age_phrase || pattern_delete) => bonus += 13.0,
         "format drive" if (q.has_any(&["disk", "drive", "usb", "stick", "partition", "sd card", "ssd", "nvme", "hdd", "pendrive", "flash drive"]) || q.raw.contains("/dev/")) && q.has_any(&["format", "reformat", "mkfs"]) => bonus += 14.0,
@@ -1948,7 +1950,11 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
         "omarchy update" if q.has_word("omarchy") && q.has_any(&["update", "up to date"]) && !q.has_any(&["firmware", "bios"]) => bonus += 9.0,
         "omarchy version" if q.has_word("omarchy") && q.has_word("version") => bonus += 9.5,
         "omarchy network speedtest" if q.has_any(&["speedtest", "speed test", "bandwidth", "mbps", "how fast", "upload", "download speed"]) => bonus += 9.0,
-        "omarchy dns" if q.has_any(&["dns", "cloudflare", "1.1.1.1", "8.8.8.8"]) && !dns_lookup && !q.has_any(&["trace route", "traceroute"]) => bonus += 9.0,
+        "omarchy dns"
+            if (q.has_any(&["cloudflare", "1.1.1.1", "8.8.8.8"])
+                || (q.has_word("dns") && q.has_any(&["google", "dhcp", "router", "change", "switch", "set", "use", "reset", "default", "automatic", "provider"])))
+            && !dns_lookup
+            && !q.has_any(&["trace route", "traceroute", "status", "current", "servers", "nameserver", "nameservers", "which", "what"]) => bonus += 9.0,
         "omarchy audio output volume" if q.has_any(&["volume", "louder", "quieter", "mute", "unmute"]) => bonus += 9.0,
         "omarchy brightness display" if q.has_any(&["brightness", "dim", "dimmer", "brighter"]) => bonus += 9.0,
         "omarchy powerprofiles set" if q.has_any(&["power saver", "power profile", "balanced", "performance mode"]) => bonus += 9.5,
@@ -2889,7 +2895,9 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
             "omarchy audio output volume" => has(&["volume", "sound", "audio", "louder", "quieter", "mute", "unmute"]),
             "omarchy brightness display" => has(&["brightness", "brighter", "dim", "dimmer"]),
             "omarchy bluetooth power" => has(&["bluetooth"]),
-            "omarchy dns" => has(&["dns", "cloudflare", "1.1.1.1", "8.8.8.8"]),
+            "omarchy dns" => (has(&["cloudflare", "1.1.1.1", "8.8.8.8"])
+                || (has(&["dns"]) && has(&["google", "dhcp", "router", "change", "switch", "set", "use", "reset", "default", "automatic", "provider"])))
+                && !has(&["status", "current", "servers", "nameserver", "nameservers", "which", "what"]),
             "omarchy network speedtest" => has(&["speedtest", "speed test", "speed", "how fast", "bandwidth", "mbps", "upload", "download speed"]) && !has(&["model", "tokens per second"]),
             "omarchy powerprofiles set" => has(&["power saver", "power profile", "balanced", "performance"]),
             "omarchy reminder" => has(&["remind", "reminder"]),

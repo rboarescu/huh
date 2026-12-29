@@ -313,6 +313,7 @@ fn shell_rc(shell: &str) -> &'static str {
 /// Words that run without a file on PATH: the bash built-ins (the catalog uses `kill`,
 /// `cd`, `history`, ...) and shell keywords.
 const BUILTINS: &[&str] = &[
+    "!!",
     ".",
     ":",
     "alias",

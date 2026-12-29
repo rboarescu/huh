@@ -1,20 +1,12 @@
 # Feature #2: Connection & terse-lookup catalog pack evals.
 #
-# Queries that also depend on matcher.rs guard/slot-binding updates (owned by
-# matcher-safety) are verified post-merge:
-#   - conn, connection, connections, active connection, active connections,
-#     show active connections, network connection info (nmcli gate + ss overlap)
-#   - mem (free gate)
-#   - bt (bluetooth status gate)
-#   - usb (lsusb vs udisksctl)
-#   - ports (ss vs ngrok)
-#   - cls, clear, clear scrollback (clear gate)
-#   - run command in background (nohup gate)
-#   - show changed files (git status gate)
-#   - nameservers, dns status (resolvectl vs systemctl status)
-#   - dns, dns servers, current dns on omarchy (matcher.rs:1908 gives `omarchy dns` +9.0 on "dns"; passes on non-omarchy!)
-#   - search history for docker, search command history (history search slot binding)
-#   - last 10 commands (history recent vs repeat last)
+# Remaining deferred terse queries needing further matcher.rs tuning:
+#   - conn, connection, connections, network connection info (below threshold)
+#   - active connection, active connections, show active connections (currently returns ss -tulpn)
+#   - mem (below threshold), bt (below threshold), ports (below threshold)
+#   - show changed files (currently returns stat <target>)
+#   - search history for docker, search command history (slot/ranking)
+#   - last 10 commands (currently returns !!)
 
 [[case]]
 request = "show my saved network connections"
@@ -167,3 +159,73 @@ expect = "lsusb"
 request = "net"
 command = "ip"
 expect = "ip -br addr"
+
+[[case]]
+request = "usb"
+command = "lsusb"
+expect = "lsusb"
+
+[[case]]
+request = "cls"
+command = "clear"
+expect = "clear"
+
+[[case]]
+request = "clear"
+command = "clear"
+expect = "clear"
+
+[[case]]
+request = "clear scrollback"
+command = "clear"
+expect = "clear"
+
+[[case]]
+request = "run command in background"
+command = "nohup"
+expect = "nohup <command> &"
+
+[[case]]
+request = "dns"
+command = "resolvectl status"
+expect = "resolvectl status"
+
+[[case]]
+request = "dns servers"
+command = "resolvectl status"
+expect = "resolvectl status"
+
+[[case]]
+request = "current dns"
+command = "resolvectl status"
+expect = "resolvectl status"
+
+[[case]]
+request = "dns status"
+command = "resolvectl status"
+expect = "resolvectl status"
+
+[[case]]
+request = "nameservers"
+command = "resolvectl status"
+expect = "resolvectl status"
+
+[[case]]
+request = "search history"
+command = "history search"
+expect = "history | grep <pattern>"
+
+[[case]]
+request = "wifi status"
+command = "wifi current"
+expect = "nmcli -t -f active,ssid dev wifi | grep '^yes'"
+
+[[case]]
+request = "env"
+command = "printenv"
+expect = "printenv"
+
+[[case]]
+request = "move to trash"
+command = "gio trash"
+expect = "gio trash <target>"

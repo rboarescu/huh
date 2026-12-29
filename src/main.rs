@@ -820,6 +820,7 @@ fn validate_cli(cli: &Cli) -> Result<()> {
         (cli.no_ask, "--no-ask"),
         (cli.brief, "--brief"),
         (cli.first_line_only, "--first-line-only"),
+        (cli.copy, "--copy"),
         (cli.all_commands, "--all-commands"),
         (cli.here, "--here"),
         (cli.mode.is_some(), "--mode"),
