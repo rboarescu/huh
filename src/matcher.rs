@@ -70,6 +70,15 @@ const SPECIFIC_ENTRIES: &[&str] = &[
     "screen resolution",
     "jq pretty",
     "jq extract",
+    "history clear",
+    "nmcli radio wifi",
+    "nmcli wifi connect",
+    "ngrok",
+    "udisksctl mount",
+    "udisksctl unmount",
+    "udisksctl power-off",
+    "set shell variable",
+    "systemd-inhibit",
 ];
 
 const STOPWORDS: &[&str] = &[
@@ -319,6 +328,33 @@ impl LocalMatcher {
         for (slot, pick) in command.slots.iter().zip(slots.iter_mut()) {
             if let Some(reader) = &slot.extract {
                 *pick = match crate::extract::extract(reader, request) {
+                    // Generic nouns ("run command in background") leave a clean placeholder.
+                    Some(value)
+                        if reader == "sys_background_command"
+                            && matches!(
+                                value.trim().to_ascii_lowercase().as_str(),
+                                "command"
+                                    | "a command"
+                                    | "the command"
+                                    | "my command"
+                                    | "process"
+                                    | "a process"
+                                    | "the process"
+                                    | "job"
+                                    | "a job"
+                                    | "the job"
+                                    | "script"
+                                    | "a script"
+                                    | "the script"
+                                    | "it"
+                                    | "something"
+                                    | "program"
+                                    | "a program"
+                                    | "the program"
+                            ) =>
+                    {
+                        SlotPick::Unnamed
+                    }
                     Some(value) => SlotPick::Value { named: 0.95, value },
                     // A choice slot with a reader takes a typed value ("chmod 755") when there
                     // is one, else the option it scored.
@@ -923,6 +959,9 @@ fn request_mood(norm: &str, words: &[String]) -> Mood {
     let first = w.first().copied().unwrap_or_default();
     let look_opener = LOOK_OPENERS.contains(&first) || (first == "check" && w.get(1) != Some(&"out"));
     if look_opener && !w.iter().any(|x| CHANGE_VERBS.contains(x)) {
+        return Mood::Question;
+    }
+    if (first == "status" || w.last() == Some(&"status")) && !w.iter().any(|x| CHANGE_VERBS.contains(x)) {
         return Mood::Question;
     }
     if !QUESTION_OPENERS.iter().any(starts) {
@@ -1801,7 +1840,8 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
         "bluetoothctl devices" if q.has_any(&["paired", "known", "devices"]) && q.has_any(&["bluetooth", "headphones", "headset", "earbuds", "airpods", "speaker"]) && !q.has_any(&["is my", "is the", "are my", "connect", "disconnect", "pair"]) => bonus += 9.0,
         "run script" if q.has_any(&["run", "execute", "launch", "start"])
             && q.raw_tokens.iter().any(|t| [".sh", ".py", ".bash", ".pl", ".rb"].iter().any(|ext| t.lower.ends_with(ext))) => bonus += 9.0,
-        "wifi current" if q.has_any(&["connected to", "am i on", "am i connected", "current wifi", "which wifi", "what wifi", "which network", "what network", "my ssid", "current ssid"]) => bonus += 8.0,
+        "wifi current" if q.has_any(&["connected to", "am i on", "am i connected", "current wifi", "which wifi", "what wifi", "which network", "what network", "my ssid", "current ssid", "wifi status"])
+            || (q.has_any(&["wifi", "wireless"]) && q.content_terms.len() == 1) => bonus += 9.0,
         "bluetooth status" if q.has_any(&["is bluetooth on", "is bluetooth enabled", "is bluetooth working", "bluetooth powered", "bluetooth status", "bluetooth state"]) => bonus += 12.0,
         "ls" if (q.has_any(&["list", "contents", "what is in", "what files are in", "files in", "hidden", "dotfile", "dotfiles", "sizes and dates", "changed most recently"])
             || (q.has_word("show") && q.has_any(&["dotfiles", "hidden", "permissions"])))
@@ -1813,6 +1853,9 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
             && !is_meta_which && !q.has_any(&["inside", "mention", "contain", "search inside", "look through", "ignoring case", "install"]) && !q.raw.contains('"') => bonus += 6.0,
         "grep" if (q.has_any(&["search", "which line", "which lines", "every line", "mention", "contain", "look through", "find the word"]) || q.raw.contains('"'))
             && !q.has_any(&["service", "package", "aur", "alias", "shortcut", "commit", "flatpak", "flatpaks", "flathub"])
+            && !(q.has_any(&["history", "bash history", "zsh history", "shell history", "command history"])
+                && !q.raw_tokens.iter().any(|t| looks_like_regular_file(&t.text) || t.quoted)
+                && !q.has_any(&["in file", "inside", "folder", "directory"]))
             && (!q.has_any(&["log", "logs"]) || q.has_log_file()) => bonus += 9.5,
         "search service log" if q.has_any(&["search", "look for", "grep"]) && q.has_any(&["log", "logs"]) && !q.has_log_file() => bonus += 9.5,
         "journalctl" if q.has_any(&["log", "logs", "log lines", "journald", "journal"])
@@ -1833,7 +1876,7 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
         "nano" if (q.has_any(&["edit", "editor", "nano"]) || (q.has_word("change") && q.raw_tokens.iter().any(|t| looks_like_regular_file(&t.text))))
             && !q.has_any(&["chmod", "modified", "stop", "prevent", "protect"]) && !has_upper_env => bonus += 6.5,
         "wc" if q.has_any(&["how many", "count", "number of", "how long"]) && q.has_any(&["lines", "words", "characters"]) && !q.has_any(&["how often", "occurs", "each line"]) => bonus += 8.5,
-        "uniq" if q.has_any(&["duplicate", "repeated", "how often", "how many times", "occurs", "appear", "most common", "frequency"]) => bonus += 8.5,
+        "uniq" if asks_uniq(q) => bonus += 8.5,
         "sort" if q.has_any(&["sort", "order", "alphabetical", "alphabetically", "numerical", "numerically", "biggest to smallest"]) && !q.has_any(&["duplicate", "repeated", "how often", "most space"]) => bonus += 8.0,
         "cut" if q.has_any(&["column", "columns", "field", "fields", "delimiter"]) => bonus += 8.5,
         "diff" if q.has_any(&["different", "difference", "diff", "compare"]) => bonus += 7.5,
@@ -1935,7 +1978,14 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
         "add to PATH" if q.has_any(&["to my path", "to path"]) || (q.raw.contains("PATH") && q.has_word("add")) => bonus += 9.5,
         "set shell variable" if q.has_any(&["export", "permanently", "every time", "environment variable"])
             || (q.has_any(&["set", "point"]) && has_upper_env) => bonus += 9.5,
-        "printenv" if q.has_any(&["value of", "environment variable", "environment variables"]) && !q.has_any(&["set", "export", "permanently", "point"]) => bonus += 8.0,
+        "printenv" if (q.has_any(&["value of", "environment variable", "environment variables"])
+                || (q.has_any(&["env", "printenv"]) && q.content_terms.len() == 1))
+            && !q.has_any(&["set", "export", "add", "save", "permanently", "point", "every time"]) => bonus += 8.0,
+        "lsusb" if q.has_any(&["usb", "lsusb"])
+            && !q.has_any(&[
+                "drive", "drives", "disk", "disks", "stick", "sticks", "partition", "partitions", "mounted",
+                "mount", "unmount", "umount", "eject", "power off", "format", "wipe", "zero", "burn", "flash",
+            ]) => bonus += 6.0,
         "reload shell config" if q.has_any(&["reload", "source"]) && q.has_any(&["bashrc", "zshrc", "shell", "config", "profile"]) => bonus += 9.5,
         "add user to group" if q.has_word("group") && q.has_any(&["add", "join", "be in"]) => bonus += 9.5,
         "groups" if q.has_any(&["which groups", "what groups", "groups am i"]) => bonus += 9.0,
@@ -2024,12 +2074,12 @@ fn command_intent_bonus(_cmd: &Command, name_lower: &str, name_words: &[String],
         "cargo add" if q.has_any(&["rust", "cargo", "dependency", "crate"]) && q.has_any(&["add", "crate", "dependency"]) => bonus += 9.0,
         "curl" if (has_url || q.has_any(&["web address", "page at", "curl"])) && !q.has_any(&["clone", "git", "web app", "webapp", "model", "ollama", "is curl", "image"]) => bonus += 7.5,
         "history" if q.has_any(&["previous commands", "command history", "typed earlier", "what did i type", "typed before", "commands i ran", "commands i typed"]) => bonus += 8.5,
-        "clear" if q.has_any(&["clear", "clean up"]) && q.has_word("screen") && !q.has_any(&["lock", "screenshot"]) => bonus += 7.5,
+        "clear" if asks_clear_screen(q) => bonus += 9.5,
         "passwd" if q.has_word("password") && q.has_any(&["change", "my"]) && !q.has_any(&["without", "passwordless", "ssh", "find", "grep"]) => bonus += 8.0,
         "hostname" if q.has_any(&["machine called", "computer called", "hostname", "computer's name"]) => bonus += 8.5,
         "whoami" if q.has_any(&["logged in", "which user", "who am i", "whoami", "username"]) && !who_else => bonus += 10.5,
         "uptime" if q.has_any(&["uptime", "been on", "running since"]) || (q.has_phrase("how long") && q.has_any(&["reboot", "boot", "on", "running"])) => bonus += 9.0,
-        "date" if q.has_any(&["date", "today", "what day"]) && !q.has_any(&["dates", "sizes and dates", "update", "up to date"]) => bonus += 8.0,
+        "date" if asks_current_date(q) && !q.has_word("time") => bonus += 8.0,
         "cal" if q.has_word("calendar") => bonus += 9.0,
         _ => {}
     }
@@ -2403,11 +2453,82 @@ fn asks_fsck_repair(q: &QueryContext<'_>) -> bool {
     asks_fsck(q) && q.has_any(&["repair", "repairs", "repairing", "fix", "fixes", "fixing"])
 }
 
-/// "make it run in the background with nohup".
+/// "make it run in the background with nohup" or "run command in background".
 fn asks_nohup(q: &QueryContext<'_>) -> bool {
     q.has_word("nohup")
         || (q.has_any(&["background"])
-            && q.has_any(&["keep running", "after logout", "after i log out", "survive", "even after", "detached"]))
+            && q.has_any(&[
+                "keep running",
+                "after logout",
+                "after i log out",
+                "survive",
+                "even after",
+                "detached",
+                "run",
+                "command",
+                "process",
+                "job",
+                "script",
+            ])
+            && !q.has_any(&[
+                "docker",
+                "container",
+                "containers",
+                "image",
+                "images",
+                "wallpaper",
+                "theme",
+                "desktop",
+                "systemd",
+                "service",
+                "sleep",
+                "awake",
+                "inhibit",
+            ]))
+}
+
+/// "clear", "cls", "clear scrollback", "clear screen", "clear terminal": clear the terminal screen.
+fn asks_clear_screen(q: &QueryContext<'_>) -> bool {
+    if q.has_any(&[
+        "lock",
+        "screenshot",
+        "history",
+        "trash",
+        "recycle bin",
+        "cache",
+        "package",
+        "packages",
+        "folder",
+        "directory",
+        "dir",
+        "disk",
+        "drive",
+        "partition",
+        "journal",
+        "log",
+        "logs",
+    ]) {
+        return false;
+    }
+    q.has_any(&["cls", "scrollback"])
+        || (q.has_any(&["clear", "clean up", "clean", "wipe", "empty"]) && q.has_any(&["screen", "terminal"]))
+        || (q.has_exact_word("clear") && q.content_terms.len() <= 1)
+}
+
+/// "what's today's date", "what time is it" — never "files changed today" or "up to date".
+fn asks_current_date(q: &QueryContext<'_>) -> bool {
+    q.has_any(&["date", "today", "what day", "time"])
+        && !q.has_exact_word("dates")
+        && !q.has_any(&["up to date", "sizes and dates", "update", "file", "files", "changed", "modified"])
+}
+
+/// Duplicate/repeated lines — never "repeat last command" (`stem("repeated") == "repeat"`).
+fn asks_uniq(q: &QueryContext<'_>) -> bool {
+    (q.has_any(&["uniq", "duplicate", "duplicates", "how often", "how many times", "occurs", "appear", "most common", "frequency"])
+        || q.has_exact_word("repeated"))
+        && !(q.has_any(&["repeat", "rerun", "run again"])
+            && q.has_any(&["command", "commands"])
+            && !q.has_any(&["line", "lines", "uniq", "duplicate", "duplicates"]))
 }
 
 /// "list files with permissions", "show file permissions in /etc": a look at the modes, not a change.
@@ -2626,8 +2747,37 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
         "bluetoothctl connect" | "bluetoothctl disconnect" | "bluetoothctl devices" | "bluetoothctl info" | "bluetooth status" =>
             return has(&["bluetooth", "headphones", "headset", "earbuds", "airpods", "speaker"]),
         "udisksctl unmount" if q.raw_tokens.iter().any(|t| ["/mnt", "/media", "/run/media", "~/", "/srv", "/home"].iter().any(|p| t.text.starts_with(p))) => return false,
-        "udisksctl mount" | "udisksctl unmount" | "udisksctl power-off" =>
-            return has(&["usb", "drive", "disk", "stick", "mount", "unmount", "eject", "partition", "sd card", "flash", "device"]) && !has(&["docker", "container", "image"]),
+        "udisksctl mount" =>
+            return has(&["mount", "udisksctl"])
+                && (has(&["usb", "drive", "disk", "stick", "partition", "sd card", "flash", "device"]) || q.raw.contains("/dev/"))
+                && !has(&["unmount", "umount", "eject", "docker", "container", "image"]),
+        "udisksctl unmount" =>
+            return has(&["unmount", "umount", "eject", "remove", "safely remove", "udisksctl"])
+                && (has(&["usb", "drive", "disk", "stick", "partition", "sd card", "flash", "device"]) || q.raw.contains("/dev/"))
+                && !has(&["docker", "container", "image"]),
+        "udisksctl power-off" =>
+            return has(&["eject", "power off", "power-off", "poweroff", "safely remove", "unplug", "udisksctl"])
+                && (has(&["usb", "drive", "disk", "stick", "partition", "sd card", "flash", "device"]) || q.raw.contains("/dev/"))
+                && !has(&["docker", "container", "image"]),
+        "ngrok" =>
+            return has(&["ngrok", "tunnel", "expose", "share", "forward", "forwarding", "publish"])
+                || (has(&["public", "internet"]) && has(&["local", "localhost", "dev server"])),
+        "set shell variable" =>
+            return has(&["set", "export", "add", "save", "permanently", "permanent", "every time", "point", "bashrc", "zshrc"]),
+        "systemd-inhibit" =>
+            return has(&["inhibit", "systemd-inhibit", "awake", "sleep", "idle", "suspend"]),
+        "nmcli radio wifi" =>
+            return has(&["wifi", "wireless", "nmcli"])
+                && (has(&["on", "off", "enable", "disable", "activate", "deactivate", "toggle", "airplane"])
+                    || (has(&["turn", "switch"]) && has(&["radio", "wifi", "wireless"])))
+                && !has(&["status", "current", "which", "what", "connected", "nearby", "available", "scan", "list", "connect", "join"]),
+        "nmcli wifi connect" =>
+            return has(&["wifi", "wireless", "nmcli"])
+                && has(&["connect", "join", "reconnect", "switch wifi network"])
+                && !has(&["status", "nearby", "available", "scan", "list", "connected to", "am i connected", "am i on"]),
+        "history clear" =>
+            return has(&["history", "bash history", "zsh history", "shell history", "command history", "commands", "typed earlier", "commands i typed", "commands i ran"])
+                && has(&["clear", "delete", "erase", "wipe", "forget", "remove", "purge", "clean", "reset", "empty"]),
         "umount" => return has(&["unmount", "umount"]) || (has(&["mount point"]) && has(&["unmount", "release"])),
         "sensors" => return has(&["temperature", "temperatures", "temp", "temps", "hot", "overheating", "overheat", "thermal", "fan", "fans", "sensors", "heat"]),
         "last" => return has(&["login", "logins", "logged in", "log ins"]) && !has(&["who is logged in", "who's logged in", "currently"]),
@@ -2801,7 +2951,10 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
         "zbarimg" => has(&["qr", "barcode", "zbarimg"]),
         "smartctl" => has(&["smart", "smartctl", "healthy", "health"]) && (q.raw.contains("/dev/") || has(&["disk", "drive", "ssd", "nvme"])),
         "diff" => has(&["diff", "differ", "different", "difference", "compare"]),
-        "uniq" => has(&["uniq", "duplicate", "repeated", "how often", "how many times", "occurs", "appear", "most common", "frequency"]),
+        "grep" => !(has(&["history", "bash history", "zsh history", "shell history", "command history"])
+            && !q.raw_tokens.iter().any(|t| looks_like_regular_file(&t.text) || t.quoted)
+            && !has(&["in file", "inside", "folder", "directory"])),
+        "uniq" => asks_uniq(q),
         "cut" => has(&["cut", "column", "columns", "field", "fields", "delimiter"]),
         "sort" => has(&["sort", "order", "alphabetical", "alphabetically", "numerical", "numerically"]),
         "wc" => has(&["wc", "count", "how many", "number of", "how long"]) && has(&["line", "lines", "word", "words", "character", "characters"]),
@@ -2814,13 +2967,13 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
             && !(has(&["show", "list", "which", "what"]) && crate::extract::extract("file_age", q.raw).is_some()),
         "chown" => has(&["chown", "owner", "ownership"]),
         "ln" => has(&["ln", "symlink", "symbolic link", "points to"]) || (has(&["shortcut"]) && !has(&["alias"]) && !q.raw.contains('"')),
-        "date" => has(&["date", "today", "what day", "time"]) && !q.has_exact_word("dates") && !has(&["up to date"]),
+        "date" => asks_current_date(q),
         "cal" => has(&["cal", "calendar"]),
         "uptime" => has(&["uptime", "been on", "running since", "been up"]) || (has(&["how long"]) && has(&["reboot", "boot", "on", "running", "up"])),
         "hostname" => has(&["hostname", "machine called", "computer called", "computer's name"]),
         "whoami" => has(&["whoami", "which user", "logged in", "username", "who am i"]),
         "passwd" => has(&["passwd", "password"]) && !has(&["passwordless"]),
-        "clear" => has(&["clear", "clean up"]) && has(&["screen", "terminal"]),
+        "clear" => asks_clear_screen(q),
         "history" => has(&["history", "previous command", "previous commands", "typed earlier", "what did i type", "typed before", "commands i ran", "commands i typed"]),
         "nano" => (has(&["nano", "edit", "editor"]) || (has(&["change"]) && q.raw_tokens.iter().any(|t| looks_like_regular_file(&t.text))))
             && !has(&["stop", "prevent", "protect", "nobody", "modified"])
@@ -3671,6 +3824,23 @@ const STRAY_WORDS: &[&str] = &[
     "least",
 ];
 
+/// Whether `lower` is part of the command's own name or a keyword phrase that matched the request.
+fn is_entry_trigger_word(command: &Command, lower: &str, q: &QueryContext<'_>) -> bool {
+    if STOPWORDS.contains(&lower) {
+        return false;
+    }
+    if command.name.split_whitespace().any(|w| w.eq_ignore_ascii_case(lower)) {
+        return true;
+    }
+    command.keywords.iter().any(|kw| {
+        let kw_lower = kw.to_lowercase();
+        kw_lower.split_whitespace().any(|w| w == lower) && {
+            let kw_norm = normalize_text(&kw_lower);
+            contains_word_phrase(q.norm, &kw_norm)
+        }
+    })
+}
+
 /// A word taken as a name that the request does not present as one. Entries of the current
 /// folder, paths, quoted text, numbers and words with a label ("folder logs", "called x") are
 /// never stray.
@@ -3692,6 +3862,31 @@ fn is_stray_value(command: &Command, slot: &Slot, value: &str, candidates: &Cand
     if matches!(token.next_word.as_str(), "folder" | "directory" | "dir" | "file" | "service" | "group" | "user") {
         return false;
     }
+    // Never let a word from the matched entry's own name or matching keyword phrase leak into a slot
+    // (unless it matches an existing CWD entry, is quoted, or is explicitly labelled — checked above).
+    // Typed/entity slots keep example words that appear in catalog keywords (e.g. "nginx" in
+    // systemctl's "restart nginx", "bash" in docker exec's "bash in container", "main" in git switch).
+    let role = infer_slot_role(&command.name, &slot.id, slot.kind);
+    let checks_trigger = slot.kind == SlotKind::Path
+        || (slot.value_type.is_none()
+            && !matches!(
+                role,
+                SlotRole::BranchName
+                    | SlotRole::ContainerShell
+                    | SlotRole::ShellName
+                    | SlotRole::ServiceUnit
+                    | SlotRole::OwnerUser
+                    | SlotRole::UserName
+                    | SlotRole::GroupName
+                    | SlotRole::PackageOrTerm
+                    | SlotRole::ProgramName
+            ));
+    if checks_trigger
+        && is_entry_trigger_word(command, &lower, q)
+        && !is_product_target(&lower, &token.prev_word, &token.next_word)
+    {
+        return true;
+    }
     let first_program_word = command.name.split_whitespace().next().unwrap_or_default().to_lowercase();
     // Search words and the like may be any word; names of files, services and users may not be
     // adjectives, participles or the command's own name.
@@ -3699,9 +3894,14 @@ fn is_stray_value(command: &Command, slot: &Slot, value: &str, candidates: &Cand
     if !names_a_thing {
         return false;
     }
+    // Uncountable nouns after "of" ("count lines of code") are descriptions, not paths.
+    let mass_noun_after_of = slot.kind == SlotKind::Path
+        && token.prev_word == "of"
+        && matches!(lower.as_str(), "code" | "text" | "data" | "output" | "input" | "content" | "contents");
     let participle =
         slot.kind == SlotKind::Path && lower.len() > 4 && (lower.ends_with("ed") || lower.ends_with("ing"));
     STRAY_WORDS.contains(&lower.as_str())
+        || mass_noun_after_of
         || participle
         || lower == command.program()
         || lower == first_program_word
@@ -5117,7 +5317,7 @@ fn score_by_role(
             }
         }
         SlotRole::WifiSsid => {
-            if quoted || ((cand.chars().any(|c| c.is_uppercase()) || matches!(prev, "called" | "named" | "network" | "wifi" | "to")) && !is_non_value_english_word(&lower)) {
+            if quoted || ((cand.chars().any(|c| c.is_uppercase()) || matches!(prev, "called" | "named" | "network" | "wifi" | "to")) && !is_non_value_english_word(&lower) && !matches!(lower.as_str(), "status" | "info" | "state" | "list" | "scan" | "on" | "off" | "band" | "channel" | "password" | "current")) {
                 9.0
             } else {
                 0.0
@@ -5672,5 +5872,72 @@ mod tests {
             assert!(report.top1.total > 0, "{family}: no cases ran");
             assert!(misses.is_empty(), "{family}: {misses:#?}");
         }
+    }
+
+    #[test]
+    fn guards_terse_queries_read_only_safety_and_keyword_slot_leaks() {
+        let arch = catalog::usable(load_catalog(), &["arch".into(), "omarchy".into()], false);
+        let matcher = LocalMatcher::new(&arch);
+
+        // 1. `clear` / `cls` / `clear scrollback` match `clear`; `history clear` requires explicit history words.
+        for req in ["clear", "cls", "clear scrollback", "clear screen", "clear terminal"] {
+            let out = suggest(&matcher, req, vec![], &mut |_| None).unwrap();
+            assert_eq!(out.suggestions.first().map(|s| s.command.as_str()), Some("clear"), "request: `{req}`");
+            assert_eq!(out.suggestions.first().map(|s| s.line.as_str()), Some("clear"), "request: `{req}`");
+        }
+        for req in ["clear history", "erase my bash history"] {
+            let out = suggest(&matcher, req, vec![], &mut |_| None).unwrap();
+            assert_eq!(out.suggestions.first().map(|s| s.command.as_str()), Some("history clear"), "request: `{req}`");
+            assert!(out.suggestions[0].warning.is_some(), "request `{req}` must carry warning");
+        }
+
+        // 2. Read-only safety for status & bare nouns.
+        for req in ["wifi status", "wifi"] {
+            let out = suggest(&matcher, req, vec![], &mut |_| None).unwrap();
+            assert_eq!(out.suggestions.first().map(|s| s.command.as_str()), Some("wifi current"), "request: `{req}`");
+            for s in &out.suggestions {
+                assert!(!s.line.contains("radio wifi off"), "unexpected wifi off for `{req}`: {}", s.line);
+                assert!(!s.line.contains("wifi connect status"), "status leaked as SSID for `{req}`: {}", s.line);
+            }
+        }
+        for req in ["public ip", "ports"] {
+            let out = suggest(&matcher, req, vec![], &mut |_| None).unwrap();
+            for s in &out.suggestions {
+                assert_ne!(s.command, "ngrok", "unexpected ngrok for `{req}`: {}", s.line);
+            }
+        }
+        let usb = suggest(&matcher, "usb", vec![], &mut |_| None).unwrap();
+        assert_eq!(usb.suggestions.first().map(|s| s.command.as_str()), Some("lsusb"));
+        assert!(usb.suggestions.iter().all(|s| s.command != "udisksctl unmount"));
+
+        let env_out = suggest(&matcher, "env", vec![], &mut |_| None).unwrap();
+        assert_eq!(env_out.suggestions.first().map(|s| s.command.as_str()), Some("printenv"));
+        assert!(env_out.suggestions.iter().all(|s| s.command != "set shell variable"));
+
+        let bg = suggest(&matcher, "run command in background", vec![], &mut |_| None).unwrap();
+        assert_eq!(bg.suggestions.first().map(|s| s.command.as_str()), Some("nohup"));
+        assert_eq!(bg.suggestions.first().map(|s| s.line.as_str()), Some("nohup <command> &"));
+        assert!(bg.suggestions.iter().all(|s| s.command != "systemd-inhibit"));
+
+        let files_today = suggest(&matcher, "files changed today", vec![], &mut |_| None).unwrap();
+        assert!(files_today.suggestions.iter().all(|s| s.command != "date"));
+
+        let search_hist = suggest(&matcher, "search history", vec![], &mut |_| None).unwrap();
+        assert!(search_hist.suggestions.iter().all(|s| s.command != "grep"));
+        assert!(search_hist.suggestions.iter().all(|s| s.command != "history clear"));
+
+        let repeat = suggest(&matcher, "repeat last command", vec![], &mut |_| None).unwrap();
+        assert!(repeat.suggestions.iter().all(|s| s.command != "uniq"));
+
+        // 3. Entry keywords and mass nouns after "of" do not leak into slots unless present in CWD.
+        let trash = suggest(&matcher, "move to trash", vec![], &mut |_| None).unwrap();
+        assert_eq!(trash.suggestions.first().map(|s| s.line.as_str()), Some("gio trash <target>"));
+        let trash_real = suggest(&matcher, "move to trash", vec!["trash/".into()], &mut |_| None).unwrap();
+        assert_eq!(trash_real.suggestions.first().map(|s| s.line.as_str()), Some("gio trash trash"));
+
+        let wc = suggest(&matcher, "count lines of code", vec![], &mut |_| None).unwrap();
+        assert_eq!(wc.suggestions.first().map(|s| s.line.as_str()), Some("wc -l <target>"));
+        let wc_real = suggest(&matcher, "count lines of code", vec!["code/".into()], &mut |_| None).unwrap();
+        assert_eq!(wc_real.suggestions.first().map(|s| s.line.as_str()), Some("wc -l code"));
     }
 }
