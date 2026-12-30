@@ -1378,7 +1378,8 @@ fn step_reverse_search(state: &mut EditorState, history: &[String], key: Key) ->
         }
         Key::CtrlW => {
             let trimmed = search.query.trim_end_matches(char::is_whitespace);
-            let cut = trimmed.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            let cut =
+                trimmed.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
             search.query.truncate(cut);
             search.match_idx = find_reverse_match(history, &search.query, None);
             state.search = Some(search);
@@ -2496,6 +2497,14 @@ mod tests {
         assert_eq!(step_editor(&mut st, &history, &[], Key::Right), EditorStep::Continue);
         assert!(st.search.is_none());
         assert_eq!(st.text(), "git status");
+
+        // Ctrl+W in reverse search handles multi-byte Unicode whitespace without panicking.
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlR), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('a')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('\u{00a0}')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::Char('b')), EditorStep::Continue);
+        assert_eq!(step_editor(&mut st, &history, &[], Key::CtrlW), EditorStep::Continue);
+        assert_eq!(st.search.as_ref().unwrap().query, "a\u{00a0}");
     }
 
     #[test]

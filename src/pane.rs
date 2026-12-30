@@ -1679,14 +1679,11 @@ impl PaneState {
         }
         self.recent_output.push_str(text);
         if self.recent_output.len() > MAX_RECENT_OUTPUT_BYTES {
-            let excess = self.recent_output.len() - MAX_RECENT_OUTPUT_BYTES;
-            let cut = self.recent_output[excess..].find('\n').map(|pos| excess + pos + 1).unwrap_or_else(|| {
-                let mut i = excess;
-                while i < self.recent_output.len() && !self.recent_output.is_char_boundary(i) {
-                    i += 1;
-                }
-                i
-            });
+            let mut start = self.recent_output.len() - MAX_RECENT_OUTPUT_BYTES;
+            while start < self.recent_output.len() && !self.recent_output.is_char_boundary(start) {
+                start += 1;
+            }
+            let cut = self.recent_output[start..].find('\n').map_or(start, |pos| start + pos + 1);
             self.recent_output.drain(..cut);
         }
     }
@@ -3233,132 +3230,145 @@ impl LabHost for PaneHost<'_> {
             return Some(PracticePoll::Quit);
         }
         if self.state.use_tui() {
-            let has_fallback = match &self.last_auto_report {
-                Some((dir, rep)) if dir == sandbox_dir => rep.outcomes.iter().any(|o| !o.passed && o.needs_fallback),
-                _ => practice.checks.iter().any(|c| matches!(c, crate::practice::Check::RecordedOutput { .. })),
-            };
-            let prompt = if has_fallback {
-                "Press Enter to check, type answer, 'hint', 'reset', or 'q': "
-            } else {
-                "Press Enter to check ('hint', 'reset', 'q'): "
-            };
-            let cancel = AtomicBool::new(STOP.load(Ordering::Relaxed));
-            let mut auto_update: Option<PracticePoll> = None;
-            let mut relocate_ticks = 0u64;
-            let mut editor = std::mem::take(&mut self.state.editor);
-            let pinned = self.state.pinned;
-            let state_cell = RefCell::new(&mut *self.state);
-            let mut on_clear = || {
-                state_cell.borrow_mut().recent_output.clear();
-                if pinned && let Some(seq) = pin::clear_below() {
-                    return seq;
-                }
-                pin::clear_screen_sequence().to_string()
-            };
-            let mut on_resize = || state_cell.borrow_mut().handle_resize();
-            let snap = Rc::new(RefCell::new(state_cell.borrow().completion_snapshot()));
-            let snap_for_comp = Rc::clone(&snap);
-            let complete = move |line: &str| {
-                let s = snap_for_comp.borrow();
-                slash_completions_for(
-                    line,
-                    &s.unlocked_species,
-                    s.rec_dir.as_deref(),
-                    s.check_alive,
-                    s.pinned_log.as_deref(),
-                )
-            };
-            let mut on_tick = || {
-                if STOP.load(Ordering::Relaxed) {
-                    cancel.store(true, Ordering::Relaxed);
-                    return None;
-                }
-                let mut st = state_cell.borrow_mut();
-                st.handle_resize();
-                let (_, finished) = st.poll_watch_step(&mut relocate_ticks);
-                if let Some(done) = finished {
-                    *reported_cmds += 1;
-                    if *reported_cmds == 1 {
-                        self.last_auto_report = None;
+            loop {
+                let has_fallback = match &self.last_auto_report {
+                    Some((dir, rep)) if dir == sandbox_dir => {
+                        rep.outcomes.iter().any(|o| !o.passed && o.needs_fallback)
                     }
-                    let explanation = (!done.command.trim().is_empty())
-                        .then(|| crate::explain::explain_command(&st.everything, &done.command));
-                    let has_warning = explanation.as_ref().is_some_and(|e| !e.warnings.is_empty());
-                    let now = crate::date::now_epoch();
-                    let (banner, unlocked_sp, pebbles) = st.pet_session.observe_with_rewards(&done, has_warning, now);
-                    if banner.is_some() {
-                        st.pet_session.save();
-                        st.emit_header_refresh();
+                    _ => practice.checks.iter().any(|c| matches!(c, crate::practice::Check::RecordedOutput { .. })),
+                };
+                let prompt = if has_fallback {
+                    "Press Enter to check, type answer, 'hint', 'reset', or 'q': "
+                } else {
+                    "Press Enter to check ('hint', 'reset', 'q'): "
+                };
+                let cancel = AtomicBool::new(STOP.load(Ordering::Relaxed));
+                let mut auto_update: Option<PracticePoll> = None;
+                let mut relocate_ticks = 0u64;
+                let mut editor = std::mem::take(&mut self.state.editor);
+                let pinned = self.state.pinned;
+                let state_cell = RefCell::new(&mut *self.state);
+                let mut on_clear = || {
+                    state_cell.borrow_mut().recent_output.clear();
+                    if pinned && let Some(seq) = pin::clear_below() {
+                        return seq;
                     }
-
-                    let mut nudged = false;
-                    let mut nudge_text = String::new();
-                    if !unlocked_sp.is_empty() {
-                        nudge_text.push_str(&format_watch_unlocks(&unlocked_sp));
-                        nudged = true;
+                    pin::clear_screen_sequence().to_string()
+                };
+                let mut on_resize = || state_cell.borrow_mut().handle_resize();
+                let snap = Rc::new(RefCell::new(state_cell.borrow().completion_snapshot()));
+                let snap_for_comp = Rc::clone(&snap);
+                let complete = move |line: &str| {
+                    let s = snap_for_comp.borrow();
+                    slash_completions_for(
+                        line,
+                        &s.unlocked_species,
+                        s.rec_dir.as_deref(),
+                        s.check_alive,
+                        s.pinned_log.as_deref(),
+                    )
+                };
+                let mut on_tick = || {
+                    if STOP.load(Ordering::Relaxed) {
+                        cancel.store(true, Ordering::Relaxed);
+                        return None;
                     }
-                    if !pebbles.is_empty() {
-                        nudge_text.push_str(&format_pebble_gifts(&st.pet_session.pet.name, &pebbles));
-                        nudged = true;
-                    }
-                    if done.exit.is_some_and(|c| c != 0)
-                        && let Some(why) = brief_why_nudge(&done)
-                    {
-                        nudge_text.push_str(&why);
-                        nudged = true;
-                    }
-                    st.record_shell_command(&done.command);
-                    let rec = RecordedCommand {
-                        command: done.command.clone(),
-                        exit: done.exit,
-                        output: session::tail(&session::clean(&done.raw)),
-                    };
-                    if let Ok(report) = practice::evaluate(sandbox_dir, practice, Some(&rec), &[]) {
-                        let key = (sandbox_dir.to_path_buf(), report.clone());
-                        let changed = report.all_passed() || self.last_auto_report.as_ref() != Some(&key);
-                        if changed || nudged {
-                            self.last_auto_report = Some(key);
-                            auto_update = Some(PracticePoll::AutoUpdate { report, recorded: Some(rec), nudged });
-                            cancel.store(true, Ordering::Relaxed);
-                            *snap.borrow_mut() = st.completion_snapshot();
-                            if !nudge_text.is_empty() {
-                                st.record_output(&nudge_text);
-                            }
-                            return (!nudge_text.is_empty()).then_some(nudge_text);
+                    let mut st = state_cell.borrow_mut();
+                    st.handle_resize();
+                    let (_, finished) = st.poll_watch_step(&mut relocate_ticks);
+                    if let Some(done) = finished {
+                        *reported_cmds += 1;
+                        if *reported_cmds == 1 {
+                            self.last_auto_report = None;
                         }
-                    } else if nudged {
-                        *snap.borrow_mut() = st.completion_snapshot();
-                        st.record_output(&nudge_text);
-                        return Some(nudge_text);
+                        let explanation = (!done.command.trim().is_empty())
+                            .then(|| crate::explain::explain_command(&st.everything, &done.command));
+                        let has_warning = explanation.as_ref().is_some_and(|e| !e.warnings.is_empty());
+                        let now = crate::date::now_epoch();
+                        let (banner, unlocked_sp, pebbles) =
+                            st.pet_session.observe_with_rewards(&done, has_warning, now);
+                        if banner.is_some() {
+                            st.pet_session.save();
+                            st.emit_header_refresh();
+                        }
+
+                        let mut nudged = false;
+                        let mut nudge_text = String::new();
+                        if !unlocked_sp.is_empty() {
+                            nudge_text.push_str(&format_watch_unlocks(&unlocked_sp));
+                            nudged = true;
+                        }
+                        if !pebbles.is_empty() {
+                            nudge_text.push_str(&format_pebble_gifts(&st.pet_session.pet.name, &pebbles));
+                            nudged = true;
+                        }
+                        if done.exit.is_some_and(|c| c != 0)
+                            && let Some(why) = brief_why_nudge(&done)
+                        {
+                            nudge_text.push_str(&why);
+                            nudged = true;
+                        }
+                        st.record_shell_command(&done.command);
+                        let rec = RecordedCommand {
+                            command: done.command.clone(),
+                            exit: done.exit,
+                            output: session::tail(&session::clean(&done.raw)),
+                        };
+                        if let Ok(report) = practice::evaluate(sandbox_dir, practice, Some(&rec), &[]) {
+                            let key = (sandbox_dir.to_path_buf(), report.clone());
+                            let changed = report.all_passed() || self.last_auto_report.as_ref() != Some(&key);
+                            if changed || nudged {
+                                self.last_auto_report = Some(key);
+                                auto_update = Some(PracticePoll::AutoUpdate { report, recorded: Some(rec), nudged });
+                                cancel.store(true, Ordering::Relaxed);
+                                *snap.borrow_mut() = st.completion_snapshot();
+                                if !nudge_text.is_empty() {
+                                    st.record_output(&nudge_text);
+                                }
+                                return (!nudge_text.is_empty()).then_some(nudge_text);
+                            }
+                        } else if nudged {
+                            *snap.borrow_mut() = st.completion_snapshot();
+                            st.record_output(&nudge_text);
+                            return Some(nudge_text);
+                        }
                     }
-                }
-                st.tick_animation();
-                *snap.borrow_mut() = st.completion_snapshot();
-                None
-            };
-            let res =
-                editor.read_line_with_hooks(prompt, &complete, &mut on_tick, &mut on_clear, &mut on_resize, &cancel);
-            self.state.editor = editor;
-            if let Some(poll) = auto_update.take() {
-                return Some(poll);
-            }
-            if STOP.load(Ordering::Relaxed) {
-                return Some(PracticePoll::Quit);
-            }
-            return match res {
-                Ok(EditorEvent::Submit(line)) => Some(PracticePoll::UserLine(Some(line.trim().to_string()))),
-                Ok(EditorEvent::Copy) => {
-                    let msg = self.state.copy_suggestion(1);
-                    write_raw(&msg);
+                    st.tick_animation();
+                    *snap.borrow_mut() = st.completion_snapshot();
                     None
+                };
+                let res = editor.read_line_with_hooks(
+                    prompt,
+                    &complete,
+                    &mut on_tick,
+                    &mut on_clear,
+                    &mut on_resize,
+                    &cancel,
+                );
+                self.state.editor = editor;
+                if let Some(poll) = auto_update.take() {
+                    return Some(poll);
                 }
-                Ok(EditorEvent::Eof) => Some(PracticePoll::UserLine(None)),
-                Ok(EditorEvent::Interrupted) => {
-                    STOP.store(true, Ordering::Relaxed);
-                    Some(PracticePoll::Quit)
+                if STOP.load(Ordering::Relaxed) {
+                    return Some(PracticePoll::Quit);
                 }
-                Err(_) => Some(PracticePoll::UserLine(None)),
-            };
+                match res {
+                    Ok(EditorEvent::Submit(line)) => {
+                        return Some(PracticePoll::UserLine(Some(line.trim().to_string())));
+                    }
+                    Ok(EditorEvent::Copy) => {
+                        let msg = self.state.copy_suggestion(1);
+                        write_raw(&msg);
+                        continue;
+                    }
+                    Ok(EditorEvent::Eof) => return Some(PracticePoll::UserLine(None)),
+                    Ok(EditorEvent::Interrupted) => {
+                        STOP.store(true, Ordering::Relaxed);
+                        return Some(PracticePoll::Quit);
+                    }
+                    Err(_) => return Some(PracticePoll::UserLine(None)),
+                }
+            }
         }
 
         let mut relocate_ticks = 0u64;
@@ -3471,7 +3481,8 @@ fn visible_width_no_ansi(line: &str) -> usize {
                     continue;
                 }
                 _ => {
-                    i += 2;
+                    let next_len = line[i + 1..].chars().next().map_or(0, char::len_utf8);
+                    i += 1 + next_len;
                     continue;
                 }
             }
@@ -3679,15 +3690,25 @@ pub fn run(catalog: &[Command], opts: RunOpts) -> Result<()> {
         if state.mode == PaneMode::Lab {
             let args = std::mem::take(&mut pending_lab_args);
             let mut host = PaneHost { state: &mut state, last_auto_report: None };
-            match learn::run_in_pane(&args, catalog, recording_dir(), typing, &mut host)? {
-                PaneExit::SwitchToWatch => {
+            match learn::run_in_pane(&args, catalog, recording_dir(), typing, &mut host) {
+                Ok(PaneExit::SwitchToWatch) => {
                     if state.mode != PaneMode::Watch {
                         let _ = state.apply_mode_switch(PaneMode::Watch, Vec::new());
                     }
                     prompt_shown = false;
                     continue;
                 }
-                PaneExit::Quit => break,
+                Ok(PaneExit::Quit) => break,
+                Err(err) => {
+                    state.write_body(&note(&format!("{err}")));
+                    if !typing || args.is_empty() {
+                        if state.mode != PaneMode::Watch {
+                            let _ = state.apply_mode_switch(PaneMode::Watch, Vec::new());
+                        }
+                        prompt_shown = false;
+                    }
+                    continue;
+                }
             }
         }
 
@@ -5083,7 +5104,8 @@ mod tests {
         assert_eq!(tail_fitting_rows(wrapped, 3, 10), "0123456789abcdefghij\nlast\n");
         assert_eq!(tail_fitting_rows(wrapped, 2, 10), "last\n");
 
-        // /clear clears recent_output; record_output bounds memory on newline boundaries.
+        // /clear clears recent_output; record_output bounds memory on newline boundaries
+        // without panicking when `len - MAX_RECENT_OUTPUT_BYTES` lands inside a multi-byte char.
         let (dir, _) = recording("recent-output");
         let mut st = test_state(&dir, true);
         let big = "abcdefghij\n".repeat(2000);
@@ -5092,6 +5114,24 @@ mod tests {
         assert!(st.recent_output.starts_with("abcdefghij\n"));
         let _ = st.clear_sequence();
         assert!(st.recent_output.is_empty());
+
+        // Exact regression test for UTF-8 char-boundary panic when `excess` lands inside '♥' (3 bytes).
+        let heart_prefix = format!("{}♥♥♥♥·] end\n", "a".repeat(30));
+        let filler_len = MAX_RECENT_OUTPUT_BYTES - heart_prefix.len() - 12;
+        st.record_output(&heart_prefix);
+        st.record_output(&"x".repeat(filler_len));
+        // Push 44 bytes so `excess = 32`, right inside the first '♥' (bytes 30..33).
+        st.record_output(&format!("{}\n", "y".repeat(43)));
+        assert!(st.recent_output.len() <= MAX_RECENT_OUTPUT_BYTES);
+        assert!(!st.recent_output.contains('♥'));
+
+        // Also test multi-byte char with no trailing newline.
+        let _ = st.clear_sequence();
+        st.record_output(&"♥".repeat(MAX_RECENT_OUTPUT_BYTES / 3 + 5));
+        assert!(st.recent_output.len() <= MAX_RECENT_OUTPUT_BYTES);
+
+        // Unrecognized ESC followed by multi-byte UTF-8 must not panic.
+        assert_eq!(visible_width_no_ansi("\x1b♥abc"), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

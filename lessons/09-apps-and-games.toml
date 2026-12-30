@@ -281,7 +281,7 @@ label = "`downloads/SpaceQuest.AppImage` was moved out of `downloads/`"
 [[practice.checks]]
 kind = "file_mode_has"
 path = "games/SpaceQuest.AppImage"
-bits = 0o111
+bits = 0o100
 label = "`games/SpaceQuest.AppImage` is executable (+x)"
 
 [[practice.checks]]

@@ -339,7 +339,8 @@ pub fn sed_script(script: &str) -> Option<String> {
     if let Some(pat) = s.strip_suffix('p').and_then(|p| p.strip_prefix('/')).and_then(|p| p.strip_suffix('/')) {
         return Some(format!("print the lines matching `{pat}`"));
     }
-    let (addr, cmd) = s.split_at(s.len().checked_sub(1)?);
+    let cmd_char = s.chars().next_back()?;
+    let (addr, cmd) = s.split_at(s.len() - cmd_char.len_utf8());
     if !addr.is_empty()
         && addr.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '$')
         && (cmd == "d" || cmd == "p")
@@ -472,6 +473,7 @@ mod tests {
         assert_eq!(sed_script("/x/d").unwrap(), "delete the lines matching `x`");
         assert_eq!(sed_script("2,4p").unwrap(), "print lines 2 to 4");
         assert!(sed_script("y/abc/xyz/").is_none());
+        assert!(sed_script("1,2♥").is_none());
         assert!(awk_program("{print $2}").unwrap().contains("print column 2"));
         assert!(awk_program("{print $1, $NF}").unwrap().contains("column 1 and the last column"));
         assert!(awk_program("BEGIN{x=1}").is_none());

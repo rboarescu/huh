@@ -146,6 +146,9 @@ const LAB_ARGS: &[OptionDef] = &[
     OptionDef { name: "6", summary: "Unit 6: Packages & Manuals" },
     OptionDef { name: "7", summary: "Unit 7: Archives & Links" },
     OptionDef { name: "8", summary: "Unit 8: Networking & Stay Safe" },
+    OptionDef { name: "9", summary: "Unit 9: Apps & Games on Linux" },
+    OptionDef { name: "10", summary: "Unit 10: Media & Everyday Files" },
+    OptionDef { name: "11", summary: "Unit 11: Paint Your Own Pet" },
 ];
 
 const ATTACH_ARGS: &[OptionDef] = &[
@@ -827,7 +830,7 @@ mod tests {
         assert_eq!(tips, ["on", "off", "next"]);
 
         let lab: Vec<String> = completions("/lab ", &[]).into_iter().map(|c| c.display).collect();
-        assert_eq!(lab, ["progress", "review", "practice", "1", "2", "3", "4", "5", "6", "7", "8"]);
+        assert_eq!(lab, ["progress", "review", "practice", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]);
 
         // Fuzzy command + arg prefix completes to canonical command + arg.
         let th_cat = completions("/th cat", &[]);

@@ -578,7 +578,7 @@ fn extract_appimage_target(last: &Last) -> String {
 fn extract_exec_format_target(last: &Last) -> Option<String> {
     for line in last.output.lines().filter(|l| !is_non_error_context_line(l)) {
         let t = line.trim();
-        let low = t.to_lowercase();
+        let low = t.to_ascii_lowercase();
         if low.starts_with("fish:")
             && let Some(path) = extract_quoted(t, &['\'']).filter(|p| !p.is_empty())
         {
@@ -1699,7 +1699,7 @@ fn file_failures(output: &str) -> Vec<FileFailure> {
     let mut found: Vec<FileFailure> = Vec::new();
     for line in output.lines() {
         let t = line.trim();
-        let lower = t.to_lowercase();
+        let lower = t.to_ascii_lowercase();
         let mut hit: Option<(FileProblem, String)> = None;
         if lower.starts_with("permissionerror") || lower.contains("[errno 13]") || lower.contains("[errno 2]") {
             let problem = if lower.contains("[errno 13]") || lower.starts_with("permissionerror") {
@@ -2339,7 +2339,7 @@ fn diagnose_crashes(last: &Last) -> Option<String> {
 fn unresolved_host(output: &str) -> Option<(Option<String>, String)> {
     for line in output.lines() {
         let t = line.trim();
-        let lower = t.to_lowercase();
+        let lower = t.to_ascii_lowercase();
         let clean = |s: &str| s.trim().trim_matches(['\'', '"', '`', ':', '.', ',']).to_string();
         if let Some(at) = lower.find("could not resolve hostname ") {
             let host = t[at + "could not resolve hostname ".len()..].split([':', ' ']).next().map(clean);
@@ -2378,7 +2378,7 @@ fn unresolved_host(output: &str) -> Option<(Option<String>, String)> {
 fn refused_target(command: &str, output: &str) -> Option<(Option<String>, Option<String>)> {
     for line in output.lines() {
         let t = line.trim();
-        let lower = t.to_lowercase();
+        let lower = t.to_ascii_lowercase();
         for lead in ["connect to host ", "failed to connect to ", "connect to ", "econnrefused ", "dial tcp "] {
             if let Some(at) = lower.find(lead) {
                 let rest = &t[at + lead.len()..];
@@ -3547,7 +3547,7 @@ fn extract_exec_target(last: &Last) -> String {
 
 fn extract_pacman_missing_target(output: &str) -> Option<String> {
     for line in output.lines() {
-        let low = line.to_lowercase();
+        let low = line.to_ascii_lowercase();
         if let Some(pos) = low.find("target not found:") {
             let pkg = line[pos + "target not found:".len()..].split_whitespace().next().unwrap_or("").trim();
             if !pkg.is_empty() {
@@ -3560,7 +3560,7 @@ fn extract_pacman_missing_target(output: &str) -> Option<String> {
 
 fn extract_pacman_conflict_path(output: &str) -> Option<String> {
     for line in output.lines() {
-        let low = line.to_lowercase();
+        let low = line.to_ascii_lowercase();
         if let Some(pos) = low.find("exists in filesystem") {
             let before = line[..pos].trim();
             if let Some(tok) = before.split_whitespace().rfind(|w| w.starts_with('/')) {
@@ -3642,7 +3642,7 @@ fn is_git_ssh_target(host: &str, command: &str) -> bool {
 
 fn extract_ssh_port(command: &str, output: &str) -> Option<String> {
     for line in output.lines() {
-        let low = line.to_lowercase();
+        let low = line.to_ascii_lowercase();
         if let Some(pos) = low.find(" port ") {
             let rest = &line[pos + " port ".len()..];
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -3682,12 +3682,11 @@ fn extract_systemd_failed_service(output: &str) -> Option<String> {
 
 fn extract_systemd_missing_unit(output: &str) -> Option<String> {
     for line in output.lines() {
-        let low = line.to_lowercase();
+        let low = line.to_ascii_lowercase();
         if let Some(pos) = low.find("unit ") {
             let rest = &line[pos + "unit ".len()..];
-            if let Some(end_pos) =
-                rest.to_lowercase().find(" not found").or_else(|| rest.to_lowercase().find(" could not be found"))
-            {
+            let rest_low = rest.to_ascii_lowercase();
+            if let Some(end_pos) = rest_low.find(" not found").or_else(|| rest_low.find(" could not be found")) {
                 let unit = rest[..end_pos].trim().trim_matches(['\'', '"', '.']);
                 if !unit.is_empty() && !unit.contains(' ') {
                     return Some(unit.to_string());
@@ -4679,7 +4678,7 @@ fn resolve_tar_directory(last: &Last) -> Option<Last> {
 
 fn diagnose_round4(last: &Last) -> Option<String> {
     let out = last.output.as_str();
-    let lower = out.to_lowercase();
+    let lower = out.to_ascii_lowercase();
     let command = last.command.trim();
     let first = command.split_whitespace().next().unwrap_or("");
 

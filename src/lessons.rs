@@ -966,7 +966,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(
                 sb9.dir().join("games/SpaceQuest.AppImage"),
-                std::fs::Permissions::from_mode(0o755),
+                std::fs::Permissions::from_mode(0o700),
             )
             .unwrap();
         }

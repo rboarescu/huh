@@ -361,7 +361,7 @@ fn background_command(request: &str) -> Option<String> {
         " in the terminal",
     ];
     let text = request.trim().trim_end_matches(['.', '!', '?']);
-    let low = text.to_lowercase();
+    let low = text.to_ascii_lowercase();
     let mut start = 0;
     for verb in ["please ", "run ", "execute ", "start ", "launch ", "keep ", "nohup "] {
         if low[start..].starts_with(verb) {

@@ -984,14 +984,9 @@ fn prompt_choice<R: BufRead>(
         .collect();
     options.push(ChoiceOption { key: "h".into(), label: "Show a hint".into(), detail: "clue".into(), locked: false });
 
+    let choice_hint = format!("↑/↓ move · Enter pick · 1-{max} hotkey · h hint · / commands · q quit");
     loop {
-        match host.choose_option(
-            "Choose an answer:",
-            &options,
-            0,
-            "↑/↓ move · Enter pick · 1-4 hotkey · h hint · / commands · q quit",
-            reader,
-        )? {
+        match host.choose_option("Choose an answer:", &options, 0, &choice_hint, reader)? {
             ChoiceResult::Picked(idx) => {
                 if idx == max {
                     host.write_instant(&format!("  {} {}\n", paint(Role::Note, "Hint:"), q.hint_at(hint_step)))?;
@@ -1442,6 +1437,12 @@ fn run_lesson<R: BufRead>(
                         paint(Role::Warning, &format!("Hearts: {}", hearts_meter(hearts)))
                     ))?;
                     if hearts == 0 {
+                        if !mid_badges.is_empty() {
+                            let mut badge_msg = String::new();
+                            format_new_badges(&mut badge_msg, &mid_badges);
+                            mid_badges.clear();
+                            host.write_instant(&badge_msg)?;
+                        }
                         match handle_zero_hearts(&missed_questions, ctx, catalog, reader, host)? {
                             ZeroHeartsAction::RetryFresh => {
                                 host.write_instant(&format!(
@@ -1458,6 +1459,12 @@ fn run_lesson<R: BufRead>(
                 }
                 AnswerOutcome::Quit => {
                     save_progress(ctx.progress_path, &ctx.progress)?;
+                    if !mid_badges.is_empty() {
+                        let mut badge_msg = String::new();
+                        format_new_badges(&mut badge_msg, &mid_badges);
+                        mid_badges.clear();
+                        host.write_instant(&badge_msg)?;
+                    }
                     host.write_instant(&format!(
                         "{}\n",
                         paint(Role::Dim, "Left lesson early — progress so far is saved.")
@@ -1470,6 +1477,12 @@ fn run_lesson<R: BufRead>(
                 }
                 AnswerOutcome::SwitchToWatch => {
                     save_progress(ctx.progress_path, &ctx.progress)?;
+                    if !mid_badges.is_empty() {
+                        let mut badge_msg = String::new();
+                        format_new_badges(&mut badge_msg, &mid_badges);
+                        mid_badges.clear();
+                        host.write_instant(&badge_msg)?;
+                    }
                     return Ok(Flow::SwitchToWatch);
                 }
             }
@@ -2493,7 +2506,7 @@ fn run_interactive_menu<R: BufRead>(
             &menu_title,
             &options,
             default_idx.min(options.len() - 1),
-            &format!("↑/↓ move · Enter select · 1-{} unit · / commands · q quit", units.len()),
+            &format!("↑/↓ move · Enter select · 1-{} unit · / commands · q quit", units.len().min(9)),
             reader,
         )? {
             ChoiceResult::Picked(idx) => {
