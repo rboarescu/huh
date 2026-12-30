@@ -1,7 +1,7 @@
 # Maintainer: Radu Boarescu <radu.boarescu@gmail.com>
 
 pkgname=huh-bin
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Offline deterministic terminal companion, command explainer, error doctor & lab"
 arch=('x86_64' 'aarch64')
