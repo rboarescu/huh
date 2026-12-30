@@ -381,12 +381,8 @@ pub fn copy_to_system_clipboard(text: &str) -> bool {
     const SIG_IGN: usize = 1;
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
     for &(program, args) in clipboard_candidates(wayland) {
-        let Ok(mut child) = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        let Ok(mut child) =
+            Command::new(program).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         else {
             continue;
         };
@@ -686,7 +682,10 @@ mod tests {
         assert!(text.contains("mouse on") && text.contains("Ctrl+B then arrow to switch, exit to close"));
         assert!(text.contains("allow-passthrough on"), "{text}");
         assert!(text.contains("set-clipboard on"), "{text}");
-        assert!(text.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel"), "{text}");
+        assert!(
+            text.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel"),
+            "{text}"
+        );
         assert!(
             text.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-selection-and-cancel"),
             "{text}"
@@ -706,28 +705,49 @@ mod tests {
         let no_env = |_: &str| None;
 
         // Wayland + wl-copy wins.
-        let Plan::Session(argv) =
-            decide_for(&wl_env, &|p| matches!(p, "tmux" | "wl-copy" | "xclip"), Some("/dev/pts/1"), Path::new(HUH), false, None, None, false, 1)
-        else {
+        let Plan::Session(argv) = decide_for(
+            &wl_env,
+            &|p| matches!(p, "tmux" | "wl-copy" | "xclip"),
+            Some("/dev/pts/1"),
+            Path::new(HUH),
+            false,
+            None,
+            None,
+            false,
+            1,
+        ) else {
             panic!()
         };
         let line = argv.join(" ");
         assert!(line.contains("set-clipboard on"), "{line}");
-        assert!(line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel wl-copy"), "{line}");
+        assert!(
+            line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel wl-copy"),
+            "{line}"
+        );
         assert!(
             line.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel wl-copy"),
             "{line}"
         );
 
         // Without WAYLAND_DISPLAY, wl-copy is skipped in favor of xclip.
-        let Plan::Session(argv) =
-            decide_for(&no_env, &|p| matches!(p, "tmux" | "wl-copy" | "xclip"), Some("/dev/pts/1"), Path::new(HUH), false, None, None, false, 2)
-        else {
+        let Plan::Session(argv) = decide_for(
+            &no_env,
+            &|p| matches!(p, "tmux" | "wl-copy" | "xclip"),
+            Some("/dev/pts/1"),
+            Path::new(HUH),
+            false,
+            None,
+            None,
+            false,
+            2,
+        ) else {
             panic!()
         };
         let line = argv.join(" ");
         assert!(
-            line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xclip -selection clipboard"),
+            line.contains(
+                "bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xclip -selection clipboard"
+            ),
             "{line}"
         );
         assert!(
@@ -736,18 +756,30 @@ mod tests {
         );
 
         // xsel fallback when neither wl-copy nor xclip is available.
-        let Plan::Session(argv) =
-            decide_for(&no_env, &|p| matches!(p, "tmux" | "xsel"), Some("/dev/pts/1"), Path::new(HUH), false, None, None, false, 3)
-        else {
+        let Plan::Session(argv) = decide_for(
+            &no_env,
+            &|p| matches!(p, "tmux" | "xsel"),
+            Some("/dev/pts/1"),
+            Path::new(HUH),
+            false,
+            None,
+            None,
+            false,
+            3,
+        ) else {
             panic!()
         };
         let line = argv.join(" ");
         assert!(
-            line.contains("bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xsel --clipboard --input"),
+            line.contains(
+                "bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xsel --clipboard --input"
+            ),
             "{line}"
         );
         assert!(
-            line.contains("bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xsel --clipboard --input"),
+            line.contains(
+                "bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel xsel --clipboard --input"
+            ),
             "{line}"
         );
 

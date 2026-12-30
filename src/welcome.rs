@@ -123,7 +123,7 @@ pub fn should_animate(inputs: &Inputs, trigger: Trigger, welcomed: bool) -> bool
     {
         return false;
     }
-    if !inputs.width.is_some_and(|w| w >= art_width()) {
+    if inputs.width.is_none_or(|w| w < art_width()) {
         return false;
     }
     !(trigger == Trigger::FirstRun && welcomed)

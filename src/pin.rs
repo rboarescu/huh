@@ -1041,7 +1041,8 @@ mod tests {
         };
         let sheet = sprite::load_sheet(crate::pet::Species::Penguin, None);
         let colors = ThemeColors::default();
-        let pixel_info = HeaderInfo { tip: Some("Use /clear to tidy".into()), ..watch_info(Some(banner), EffectiveMode::Pixel) };
+        let pixel_info =
+            HeaderInfo { tip: Some("Use /clear to tidy".into()), ..watch_info(Some(banner), EffectiveMode::Pixel) };
 
         let mut st = State {
             info: pixel_info,

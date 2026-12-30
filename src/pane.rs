@@ -458,7 +458,7 @@ fn watch_block(
         NoiseLevel::All | NoiseLevel::Errors => render_block(catalog, done, None),
         NoiseLevel::New => render_block(catalog, done, explained),
     };
-    if noise == NoiseLevel::Errors && !done.exit.is_some_and(|c| c != 0) && !has_warning {
+    if noise == NoiseLevel::Errors && done.exit.is_none_or(|c| c == 0) && !has_warning {
         return (None, false);
     }
     (Some(text), has_warning)
@@ -997,7 +997,8 @@ fn format_history(pane_history: &[String], shell_history: &[String], filter: Opt
             let _ = writeln!(out, "  {:>3}  {entry}", num);
         }
         if start > 0 {
-            let _ = writeln!(out, "  {}", paint(Role::Dim, &format!("({start} older hidden — add a filter to narrow)")));
+            let _ =
+                writeln!(out, "  {}", paint(Role::Dim, &format!("({start} older hidden — add a filter to narrow)")));
         }
     }
     if !shell_matches.is_empty() {
@@ -1014,7 +1015,8 @@ fn format_history(pane_history: &[String], shell_history: &[String], filter: Opt
             let _ = writeln!(out, "  {:>3}  {entry}", num);
         }
         if start > 0 {
-            let _ = writeln!(out, "  {}", paint(Role::Dim, &format!("({start} older hidden — add a filter to narrow)")));
+            let _ =
+                writeln!(out, "  {}", paint(Role::Dim, &format!("({start} older hidden — add a filter to narrow)")));
         }
     }
     let hint = if tui::history_enabled() {
@@ -1219,11 +1221,7 @@ pub fn answer_line(line: &str, ctx: &Input, last: Option<&Finished>) -> Reply {
     answer_line_with_suggestions(line, ctx, last).0
 }
 
-fn answer_line_with_suggestions(
-    line: &str,
-    ctx: &Input,
-    last: Option<&Finished>,
-) -> (Reply, Option<Vec<String>>) {
+fn answer_line_with_suggestions(line: &str, ctx: &Input, last: Option<&Finished>) -> (Reply, Option<Vec<String>>) {
     let line = line.trim();
     if line.is_empty() {
         return (
@@ -1840,9 +1838,7 @@ impl PaneState {
         let state_cell = RefCell::new(&mut *self);
         let mut on_clear = || {
             state_cell.borrow_mut().recent_output.clear();
-            if pinned
-                && let Some(seq) = pin::clear_below()
-            {
+            if pinned && let Some(seq) = pin::clear_below() {
                 return seq;
             }
             pin::clear_screen_sequence().to_string()
@@ -1878,9 +1874,7 @@ impl PaneState {
         let state_cell = RefCell::new(&mut *self);
         let mut on_clear = || {
             state_cell.borrow_mut().recent_output.clear();
-            if pinned
-                && let Some(seq) = pin::clear_below()
-            {
+            if pinned && let Some(seq) = pin::clear_below() {
                 return seq;
             }
             pin::clear_screen_sequence().to_string()
@@ -3256,9 +3250,7 @@ impl LabHost for PaneHost<'_> {
             let state_cell = RefCell::new(&mut *self.state);
             let mut on_clear = || {
                 state_cell.borrow_mut().recent_output.clear();
-                if pinned
-                    && let Some(seq) = pin::clear_below()
-                {
+                if pinned && let Some(seq) = pin::clear_below() {
                     return seq;
                 }
                 pin::clear_screen_sequence().to_string()
@@ -3344,7 +3336,8 @@ impl LabHost for PaneHost<'_> {
                 *snap.borrow_mut() = st.completion_snapshot();
                 None
             };
-            let res = editor.read_line_with_hooks(prompt, &complete, &mut on_tick, &mut on_clear, &mut on_resize, &cancel);
+            let res =
+                editor.read_line_with_hooks(prompt, &complete, &mut on_tick, &mut on_clear, &mut on_resize, &cancel);
             self.state.editor = editor;
             if let Some(poll) = auto_update.take() {
                 return Some(poll);

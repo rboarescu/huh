@@ -571,7 +571,7 @@ pub fn is_root_without_sudo() -> bool {
 /// when it is an argument (`apt install sudo`, `man sudo`), when flags follow it (`sudo -u ...`),
 /// or inside quotes.
 pub fn strip_sudo_if_root_without_sudo(line: &str, is_root: bool, has_sudo: bool) -> String {
-    if !(is_root && !has_sudo) {
+    if !is_root || has_sudo {
         return line.to_string();
     }
     let bytes = line.as_bytes();

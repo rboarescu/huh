@@ -560,7 +560,7 @@ fn extract_appimage_target(last: &Last) -> String {
     for tok in cmd.split_whitespace() {
         let cleaned = tok.trim_matches(['\'', '"', '`']);
         if !cleaned.starts_with('-')
-            && !(cleaned.contains('=') && !cleaned.starts_with(['.', '/']))
+            && (!cleaned.contains('=') || cleaned.starts_with(['.', '/']))
             && has_appimage_ext(cleaned)
         {
             return cleaned.to_string();

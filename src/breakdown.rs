@@ -715,7 +715,7 @@ impl<'a> Engine<'a> {
                 Some(_) => "that stream",
             };
             let meaning = match r.op.as_str() {
-                ">" | ">|" if target.starts_with('&') || false => {
+                ">" | ">|" if target.starts_with('&') => {
                     format!("sends {stream} to the same place as descriptor {}", target.trim_start_matches('&'))
                 }
                 ">&" => {
@@ -1151,9 +1151,6 @@ impl<'a> Engine<'a> {
                 }
             }
             i += self.explain_positional(st, words, i, env, out, inv, inner_headline, shell_strings);
-            if inner_headline.is_some() && st.only_pos && false {
-                break;
-            }
             if st.pos_idx == usize::MAX {
                 break;
             }

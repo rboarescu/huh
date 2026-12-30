@@ -955,9 +955,9 @@ pub fn check(inv: &Inv, warn: Warn) {
         }
         "update-grub" | "grub-install" | "grub-mkconfig" | "efibootmgr" | "bootctl" | "mkinitcpio" | "dracut"
         | "lilo" | "refind-install" => {
-            if !(prog == "efibootmgr"
-                && !has(&["-B", "-b", "-o", "-c", "-n", "-N", "-O", "--delete-bootnum", "--create"]))
-                && !(prog == "bootctl" && matches!(sub, "status" | "list"))
+            if (prog != "efibootmgr"
+                || has(&["-B", "-b", "-o", "-c", "-n", "-N", "-O", "--delete-bootnum", "--create"]))
+                && (prog != "bootctl" || !matches!(sub, "status" | "list"))
             {
                 warn(
                     Risk::BigSystemChange,

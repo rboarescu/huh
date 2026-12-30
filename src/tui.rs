@@ -1121,12 +1121,7 @@ pub fn find_reverse_match(history: &[String], query: &str, from_inclusive: Optio
     }
     let start = from_inclusive.unwrap_or(history.len() - 1).min(history.len() - 1);
     let needle = query.to_lowercase();
-    for idx in (0..=start).rev() {
-        if needle.is_empty() || history[idx].to_lowercase().contains(&needle) {
-            return Some(idx);
-        }
-    }
-    None
+    (0..=start).rev().find(|&idx| needle.is_empty() || history[idx].to_lowercase().contains(&needle))
 }
 
 /// Pure, testable editing state for [`LineEditor`].
@@ -1506,8 +1501,8 @@ fn step_editor(state: &mut EditorState, history: &[String], completions: &[Compl
                 if comp.auto_submit && !exact_complete_match {
                     return EditorStep::SubmitAuto(comp.insert.trim().to_string());
                 }
-                if !comp.auto_submit
-                    && !(state.text().starts_with(&comp.insert) && state.text().len() > comp.insert.len())
+                if !(comp.auto_submit
+                    || state.text().starts_with(&comp.insert) && state.text().len() > comp.insert.len())
                 {
                     state.apply_completion(comp);
                     state.dropdown_open = true;

@@ -897,10 +897,7 @@ mod tests {
         assert_eq!(resolve_submit("/find  tar   gz"), FuzzyResolution::Exact("/find tar gz".into()));
         assert_eq!(resolve_submit("/copy"), FuzzyResolution::Exact("/copy".into()));
         assert_eq!(resolve_submit("/copy 2"), FuzzyResolution::Exact("/copy 2".into()));
-        assert_eq!(
-            resolve_submit("/co"),
-            FuzzyResolution::Unique { resolved: "/copy".into(), note: "→ /copy".into() }
-        );
+        assert_eq!(resolve_submit("/co"), FuzzyResolution::Unique { resolved: "/copy".into(), note: "→ /copy".into() });
         assert_eq!(resolve_submit("/pet name  Éclair "), FuzzyResolution::Exact("/pet name Éclair".into()));
         assert_eq!(resolve_submit("/lab  practice  2"), FuzzyResolution::Exact("/lab practice 2".into()));
         assert_eq!(resolve_submit("/speed 500ms"), FuzzyResolution::Exact("/speed 500ms".into()));

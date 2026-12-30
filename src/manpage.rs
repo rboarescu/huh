@@ -525,7 +525,7 @@ fn mdoc_text(rest: &str, with_macro: Option<&str>) -> String {
             }
             "Sm" | "Xo" | "Xc" | "Ns" | "Cm" | "Ic" | "Em" | "Sy" | "Pa" | "Va" | "Ev" | "Li" | "Oo" | "Oc" | "Op"
             | "No" | "Nm" | "Ql" | "Dq" | "Sq" | "Pq" | "Fa" | "Fn" | "Ar" => {
-                if t == "Ar" || t == "Op" && false {
+                if t == "Ar" {
                     out.push(' ');
                 }
             }

@@ -328,7 +328,8 @@ mod tests {
             .unwrap();
 
         let names = |list: &[&str]| list.iter().map(|n| (n.to_string(), root.join(n))).collect::<Vec<_>>();
-        let with_man = describe(&names(&["ssh", "tailscale", "tmux", "git"]), &catalog, std::slice::from_ref(&root), true);
+        let with_man =
+            describe(&names(&["ssh", "tailscale", "tmux", "git"]), &catalog, std::slice::from_ref(&root), true);
         assert_eq!(with_man[0].description, "Log in to another computer over the network");
         assert_eq!(with_man[1].description, "Tailscale VPN client");
         assert_eq!(with_man[2].description, "terminal multiplexer");
@@ -343,11 +344,7 @@ mod tests {
             "tailscale fallback should not be tailscale down: {}",
             no_man[1].description
         );
-        assert!(
-            no_man[1].description.contains("Tailscale VPN"),
-            "tailscale fallback: {}",
-            no_man[1].description
-        );
+        assert!(no_man[1].description.contains("Tailscale VPN"), "tailscale fallback: {}", no_man[1].description);
     }
 
     #[test]

@@ -1345,10 +1345,7 @@ mod tests {
 
         // Hidden eval subcommands remain callable but absent from --help.
         assert!(matches!(Cli::try_parse_from(["huh", "eval"]).unwrap().action, Some(Action::Eval { .. })));
-        assert!(matches!(
-            Cli::try_parse_from(["huh", "eval-errors"]).unwrap().action,
-            Some(Action::EvalErrors { .. })
-        ));
+        assert!(matches!(Cli::try_parse_from(["huh", "eval-errors"]).unwrap().action, Some(Action::EvalErrors { .. })));
         use clap::CommandFactory;
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains("eval-errors"), "help should hide eval-errors:\n{help}");

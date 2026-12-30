@@ -124,11 +124,7 @@ fn is_system_path(path: &str) -> bool {
 
 fn expand_empty(arg: &PosArg, assigned: &HashSet<String>) -> Option<(String, String)> {
     for (name, guarded) in &arg.vars {
-        if *guarded
-            || KNOWN_VARS.contains(&name.as_str())
-            || assigned.contains(name)
-            || name.chars().all(|c| c.is_ascii_digit()) && name != "0" && false
-        {
+        if *guarded || KNOWN_VARS.contains(&name.as_str()) || assigned.contains(name) {
             continue;
         }
         let expanded = arg.text.replace(&format!("${{{name}}}"), "").replace(&format!("${name}"), "");

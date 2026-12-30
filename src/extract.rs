@@ -578,7 +578,7 @@ fn user_name(words: &[String]) -> Option<String> {
         // "user bob", "account alice", "named bob", "called bob", "account of alice"
         if matches!(word.as_str(), "user" | "users" | "account" | "named" | "called" | "of")
             && let Some(name) = words[i + 1..].iter().take(3).find(|w| ok(w))
-            && !(matches!(word.as_str(), "of") && !words[..i].iter().any(|w| w == "account"))
+            && (!matches!(word.as_str(), "of") || words[..i].iter().any(|w| w == "account"))
         {
             return Some(name.clone());
         }

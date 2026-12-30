@@ -2530,8 +2530,17 @@ fn asks_current_date(q: &QueryContext<'_>) -> bool {
 
 /// Duplicate/repeated lines — never "repeat last command" (`stem("repeated") == "repeat"`).
 fn asks_uniq(q: &QueryContext<'_>) -> bool {
-    (q.has_any(&["uniq", "duplicate", "duplicates", "how often", "how many times", "occurs", "appear", "most common", "frequency"])
-        || q.has_exact_word("repeated"))
+    (q.has_any(&[
+        "uniq",
+        "duplicate",
+        "duplicates",
+        "how often",
+        "how many times",
+        "occurs",
+        "appear",
+        "most common",
+        "frequency",
+    ]) || q.has_exact_word("repeated"))
         && !(q.has_any(&["repeat", "rerun", "run again"])
             && q.has_any(&["command", "commands"])
             && !q.has_any(&["line", "lines", "uniq", "duplicate", "duplicates"]))
@@ -2826,8 +2835,15 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
         "reboot" => return q.is_power_request(true),
         "shutdown" => return q.is_power_request(false),
         "shutdown cancel" => return has(&["cancel", "abort"]) && has(&["shutdown", "reboot", "power off", "restart", "shut down", "poweroff"]),
-        "systemctl" | "systemctl --user" => return !(has(&["wifi", "wireless", "bluetooth", "headphones"]) && !has(&["service", "daemon", "networkmanager", "boot", "startup", "unit", "automatically"])),
-        "nmcli wifi list" => return has(&["wifi", "wireless", "nmcli"]) && !(has(&["connected to", "am i on", "am i connected", "current wifi", "current ssid", "my ssid"]) && !has(&["nearby", "available", "around", "range", "scan", "list"])),
+        "systemctl" | "systemctl --user" => {
+            return !has(&["wifi", "wireless", "bluetooth", "headphones"])
+                || has(&["service", "daemon", "networkmanager", "boot", "startup", "unit", "automatically"]);
+        }
+        "nmcli wifi list" => {
+            return has(&["wifi", "wireless", "nmcli"])
+                && (!has(&["connected to", "am i on", "am i connected", "current wifi", "current ssid", "my ssid"])
+                    || has(&["nearby", "available", "around", "range", "scan", "list"]));
+        }
         "systemctl status" | "systemctl failed" => return !has(&["container", "containers"]),
         "find delete" => return has(&["delete", "remove", "clean", "clean up", "purge", "erase", "get rid of", "wipe"]),
         // Formatting or wiping needs a drive named: "wipe everything here" is about files.
@@ -2926,8 +2942,12 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
     match name {
         "gio trash" => has(&["trash", "recycle bin", "discard"]),
         "package search" | "package install" | "package remove" => !q.asks_package_owner(),
-        "rm" => (!has(&["trash", "recycle bin"]) || has(&["permanently", "permanent"])) && !q.removes_program()
-            && !(has(&["user", "account", "accounts"]) && !has(&["file", "files"]) || has(&["user account", "user accounts"])),
+        "rm" => {
+            let trash_only = has(&["trash", "recycle bin"]) && !has(&["permanently", "permanent"]);
+            let account_delete =
+                has(&["user account", "user accounts"]) || (has(&["user", "account", "accounts"]) && !has(&["file", "files"]));
+            !trash_only && !q.removes_program() && !account_delete
+        }
         "ls" => !q.raw_tokens.iter().any(|t| looks_like_regular_file(&t.text))
             || q.raw_tokens.iter().any(|t| t.text.ends_with('/') || std::path::Path::new(&t.text).is_dir()),
         "battery status" => has(&["battery", "charge", "upower"]),
@@ -2941,9 +2961,9 @@ fn passes_domain_coherence(cmd: &Command, q: &QueryContext<'_>) -> bool {
         "largest items" => !has(&["biggest to smallest", "sort", "order", "lines"])
             && has(&["space", "biggest", "largest", "taking up", "most"]),
         "lscpu" => has(&["cpu", "processor", "core", "cores"]) && !has(&["eating", "right now", "most", "using the most", "hot", "temperature", "temp", "temps", "overheating"]),
-        "tail" => !has(&["journald", "journal", "systemd"]) && !(has(&["docker", "service"]) && !q.has_log_file()),
+        "tail" => !has(&["journald", "journal", "systemd"]) && (!has(&["docker", "service"]) || q.has_log_file()),
         "docker logs" => !has(&["journald", "journal", "systemd"]),
-        "journalctl" | "search service log" => !q.has_log_file() && !has(&["log in", "log into", "logged in", "in lines"]) && !(q.has_phrase("docker logs") && !has(&["journald", "journal", "systemd"])),
+        "journalctl" | "search service log" => !q.has_log_file() && !has(&["log in", "log into", "logged in", "in lines"]) && (!q.has_phrase("docker logs") || has(&["journald", "journal", "systemd"])),
         "ip route get" => q.raw_tokens.iter().any(|t| looks_like_ip(&t.text) || looks_like_domain_host(&t.text))
             || has(&["to reach", "reach an", "route to", "interface used"]),
         "cd" => has(&["cd", "go to", "change directory", "change into", "enter folder"]),
