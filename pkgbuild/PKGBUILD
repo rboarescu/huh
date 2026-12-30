@@ -17,8 +17,8 @@ optdepends=(
 )
 source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/huh-v${pkgver}-x86_64-unknown-linux-musl.tar.gz")
 source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/huh-v${pkgver}-aarch64-unknown-linux-musl.tar.gz")
-sha256sums_x86_64=('b7d993536ad1dd796299a7e5a96f504553658553fd572fb7ecf62f25068fe914')
-sha256sums_aarch64=('3156cf083d2e2a45d19c9136ad55d9141abf2e2f13bfe766dc55c3f5c70725f7')
+sha256sums_x86_64=('a63b6684cb51df317af44829039e5bccc79677b493e3d1f58e85f4ecfd97f5f6')
+sha256sums_aarch64=('b556c453a163b4a29bc67bc43424390058691b696be6eae4701a4d3a0a2c5d10')
 
 check() {
   "${srcdir}/huh-v${pkgver}-${CARCH}-unknown-linux-musl/huh" --version | grep -Fx "huh ${pkgver}"
